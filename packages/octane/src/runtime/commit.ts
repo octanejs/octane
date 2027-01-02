@@ -690,8 +690,14 @@ export function applyOutgoing(out: any[], parent?: Node): void {
 function releaseOutgoing(owner: any): void {
 	if (typeof owner === 'function') owner();
 	else if (SLOTS_REGISTERED && owner.__kind !== undefined) unmountSlot(owner, false, false);
-	else if (owner.block === owner) unmountBlock(owner, false);
-	else if (UNMOUNT_LITE_ARM) releaseLiteArm(owner);
+	else if (owner.block === owner) {
+		// Hydrated content without markers (passthrough) has no range to delete: what is in
+		// it removes its own nodes. No host below its parent starts a handler meanwhile. That
+		// parent can be the root container, which isn't on any event's path.
+		const unmarked = hydrationStarted && owner.startMarker === null && owner.kind !== 'root';
+		if (unmarked) for (const node of owner.parentNode.childNodes) retireEventHostTree(node);
+		unmountBlock(owner, unmarked);
+	} else if (UNMOUNT_LITE_ARM) releaseLiteArm(owner);
 }
 
 /** The deletions of a pending structure that is dropped, as an `applyOutgoing` target. */

@@ -152,7 +152,12 @@ import {
 	deferDiscreteHiddenReveal,
 } from './transitions.js';
 import { blockRare, enqueueEffectEventUpdate, keepTransitionWork } from './block.js';
-import { findScheduledVisibilityOwner, releaseHeldTransition } from './suspense.js';
+import {
+	findScheduledVisibilityOwner,
+	hideCatchArm,
+	releaseHeldTransition,
+	unmountHiddenArm,
+} from './suspense.js';
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
@@ -857,7 +862,7 @@ export function installRootOptions(): void {
 	registerRootOptions = registerEnabledRootErrorHandlers;
 	markRootSignalOptions();
 }
-export let reportCaughtError: typeof registeredReportCaughtError = noop;
+export let reportCaughtError: typeof registeredReportCaughtError = () => false;
 export let reportUncaughtError: typeof registeredReportUncaughtError = () => false;
 export let publishInlineCaughtErrorReports: typeof registeredPublishInlineCaughtErrorReports = noop;
 
@@ -1010,6 +1015,8 @@ export function ensureScheduledVisibilityDriver(): void {
 		reveal: null,
 		visible: null,
 		release: null,
+		unmountArm: null,
+		hideArm: null,
 		rehide: null,
 		retryActivity: null,
 	});
@@ -1019,6 +1026,8 @@ export function ensureScheduledVisibilityDriver(): void {
 		driver.reveal = attemptHiddenReveal;
 		driver.visible = renderVisibleTry;
 		driver.release = releaseHeldTransition;
+		driver.unmountArm = unmountHiddenArm;
+		driver.hideArm = hideCatchArm;
 		if (ROOT_SUSPENSE && TRANSITION_ROOT_DRIVER) ensureTransitionSuspense();
 	}
 }
@@ -1035,6 +1044,8 @@ export function installActivityVisibilityDriver(
 			reveal: null,
 			visible: null,
 			release: null,
+			unmountArm: null,
+			hideArm: null,
 			rehide,
 			retryActivity,
 		};

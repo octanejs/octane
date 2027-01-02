@@ -65,7 +65,7 @@ import {
 } from './render.js';
 import { isAdoptionControl } from './hydration-presentation.js';
 import { isHostElementOfType } from './host-props.js';
-import { isElementDescriptor, isHostDescriptor } from './elements.js';
+import { isElementDescriptor, isHostDescriptor, isTextItem } from './elements.js';
 import { refreshBlockForContext } from './component-slots.js';
 import { mapSlot } from './child-slots.js';
 import {
@@ -1543,10 +1543,20 @@ export function mountItemsLinear<T>(
 			let anchor: Node | null = state.end;
 			let into = parentNode;
 			if (HOST_BODY && adoptByKey !== null) {
-				const candidate = adoptByKey.get(key);
+				const candidate = adoptByKey.get(key) ?? -1;
+				const old = candidate < 0 ? null : adopt![candidate].node;
 				anchor = null;
-				if (candidate !== undefined && candidate >= 0) {
-					adoptNode = adopt![candidate].node;
+				// Only a row of the same kind takes its old node over. Another one would
+				// queue that node's removal while it renders, which a suspended fill does
+				// not take back, though its retry may need the node again. A completed
+				// fill removes the nodes no row took (sweepAdoptedLeftovers).
+				if (
+					old !== null &&
+					(isHostDescriptor(item)
+						? isHostElementOfType(old as Element, item.type)
+						: old.nodeType === 3 && isTextItem(item))
+				) {
+					adoptNode = old;
 					adoptByKey.set(key, -candidate - 1);
 				} else into = run ??= queueFrontier(parentBlock, parentNode, null);
 			}

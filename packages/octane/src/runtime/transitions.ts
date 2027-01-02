@@ -512,11 +512,7 @@ export function transitionBatchReady(
 	// Each root shows a transition once its own data is there. Signals are shared by every root.
 	if (owner === undefined || batch.signals) return false;
 	for (const wait of TRANSITION_WAITS ?? [])
-		if (
-			wait.phase === WAITS &&
-			wait.owner === owner &&
-			rootTransitionBatch(wait.batch) === batch
-		)
+		if (wait.phase === WAITS && wait.owner === owner && rootTransitionBatch(wait.batch) === batch)
 			return false;
 	return true;
 }
