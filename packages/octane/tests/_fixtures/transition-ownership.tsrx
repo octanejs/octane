@@ -48,3 +48,44 @@ export function TransitionOwners(props: {
 		}
 	</div>
 }
+
+export interface FailingTransitionProps {
+	/** Also the action of the form. */
+	onClick: () => void | Promise<void>;
+	bind: (controls: FailingTransitionControls) => void;
+	text: PromiseLike<string>;
+}
+
+export interface FailingTransitionControls {
+	start: TransitionOwnerControls['start'];
+	leave: () => void;
+}
+
+export function FailingTransitionOwner(props: {
+	bind: (start: TransitionOwnerControls['start']) => void;
+}) @{
+	const [pending, start] = useTransition();
+	props.bind(start);
+	<p>{(pending ? 'saving' : 'content') as string}</p>
+}
+
+function WaitingError(props: { error: unknown; text: PromiseLike<string> }) @{
+	<p>{((props.error as Error).message + use(props.text)) as string}</p>
+}
+
+/** No @pending around a @catch that waits for data. */
+export function FailingTransition(props: FailingTransitionProps) @{
+	const [left, setLeft] = useState(false);
+	const leave = () => setLeft(true);
+	<form onClick={() => void props.onClick()} action={() => props.onClick()}>
+		@try {
+			@if (left) {
+				<i>next page</i>
+			} @else {
+				<FailingTransitionOwner bind={(start) => props.bind({ start, leave })} />
+			}
+		} @catch (error) {
+			<WaitingError {error} text={props.text} />
+		}
+	</form>
+}

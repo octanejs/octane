@@ -425,6 +425,27 @@ describe('ReactUpdates update reconciliation', () => {
 		removeRoot(root, container);
 	});
 
+	// A chain that is too long fails even if it would settle on a second attempt.
+	it.each(['FiniteLayoutChain', 'FiniteMixedChain'] as const)(
+		'shows the error of %s once the @catch has its data',
+		async (name) => {
+			const text = deferred<string>();
+			const container = ownedContainer();
+			const root = createRoot(container);
+			await act(() =>
+				root.render(Fixture.ChainInWaitingCatch, {
+					Chain: Fixture[name],
+					limit: 55,
+					text: text.promise,
+				}),
+			);
+			expect(container.textContent).not.toContain('Maximum update depth exceeded');
+			await act(() => text.resolve(', details'));
+			expect(container.textContent).toMatch(/Maximum update depth exceeded.*, details$/s);
+			removeRoot(root, container);
+		},
+	);
+
 	// Per ReactUpdates-test.js:1656. Function-component adaptation: an errored
 	// root can alternate between a runaway layout effect and finite content.
 	it('can recover after falling into an infinite update loop', async () => {

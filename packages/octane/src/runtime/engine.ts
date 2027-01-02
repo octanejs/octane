@@ -2217,12 +2217,18 @@ let UPDATE_DEPTH_CAUSES: WeakMap<
 
 export function maximumUpdateDepthError(block?: Block): Error {
 	const rare = block?.rare;
-	// Error ignores options that aren't an object, such as a plain `true`.
-	const error = new MaximumUpdateDepthError(
-		formatClientError(1),
-		rare?.updateError as ErrorOptions,
-	);
-	if (rare) rare.updateError = false;
+	const held = rare?.updateError;
+	const error =
+		held instanceof MaximumUpdateDepthError
+			? held
+			: // Error ignores options that aren't an object, such as a plain `true`.
+				new MaximumUpdateDepthError(formatClientError(1), held as ErrorOptions);
+	if (rare) {
+		// A render that is dropped hasn't shown this error: the next one throws it again.
+		journalRootProperty(rare, 'updateError', error);
+		rare.updateError = false;
+	}
+	if (error === held) return error;
 	if ((process.env.NODE_ENV !== 'production' || LAYOUT_SNAPSHOT_DRIVER) && block !== undefined) {
 		const cause = UPDATE_DEPTH_CAUSES?.get(block);
 		if (cause !== undefined) {
@@ -6328,7 +6334,14 @@ export function runTransition(
 	if (STORE_USED && store && actionBatch.storeWrite === undefined)
 		rootTransitionBatch(actionBatch).storeWrite = ownsActionBatch ? 'implicit' : 'explicit';
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
+	const nested = hook !== undefined && hook.calls;
 	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
+		// One that the hook's own Action makes isn't a new attempt: its error still shows.
+		if (!nested && (hook.actions === 0 || !canInheritAsyncAction())) {
+			hook.starts++;
+			// It replaces an error that still waits to show.
+			if (hook.queue !== null) TRANSITION_HOOK_DRIVER.queueError(actionBatch, hook, undefined);
+		}
 		TRANSITION_HOOK_DRIVER.add(actionBatch, hook);
 		TRANSITION_HOOK_DRIVER.publish(actionBatch);
 	}
@@ -6344,6 +6357,7 @@ export function runTransition(
 	let result: unknown;
 	try {
 		tickTransitionCount(+1);
+		if (hook !== undefined) hook.calls = true;
 		try {
 			result = fn();
 			if (result != null && typeof (result as { then?: unknown }).then === 'function') {
@@ -6367,6 +6381,7 @@ export function runTransition(
 		} finally {
 			ACTIVE_TRANSITION_ACTION_BATCH = parentActionBatch;
 			TRANSITION_DEPTH--;
+			if (hook !== undefined) hook.calls = nested;
 		}
 	} catch (err) {
 		failSyncTransition(err, actionBatch, submitRec, hook);
@@ -6398,6 +6413,8 @@ function attachAsyncTransition(
 	// fired after the `await` schedule at transition priority (TRANSITION_DEPTH
 	// is already 0 by then — the synchronous slice has returned).
 	ASYNC_TRANSITION_COUNT++;
+	const start = hook?.starts;
+	if (hook !== undefined) hook.actions++;
 	let settled = false;
 	const settle = () => {
 		if (settled) return;
@@ -6409,6 +6426,7 @@ function attachAsyncTransition(
 		// to urgent before a suspending transition render gets to hold its DOM.
 		tickTransitionCount(-1);
 		ASYNC_TRANSITION_COUNT--;
+		if (hook !== undefined) hook.actions--;
 		if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
 		// The action window (may have) closed — apply queued requestFormReset()s.
 		if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
@@ -6417,7 +6435,9 @@ function attachAsyncTransition(
 	};
 	promise.then(settle, (error) => {
 		settle();
-		reportTransitionError(error, hook);
+		// The newest start of a hook decides what shows, as in React.
+		if (hook?.starts === start) reportTransitionError(error, hook);
+		else console.error(error);
 	});
 }
 
@@ -6433,7 +6453,19 @@ function useTransitionImpl(
 		installTransitionHookDriver();
 		ensureTransitionDrivers();
 		const hook: TransitionHookSlot = {
+			value: undefined,
+			base: undefined,
+			queue: null,
+			last: null,
+			stamp: 0,
+			at: 0,
+			error: undefined,
+			starts: 0,
+			calls: false,
+			actions: 0,
+			logs: false,
 			isPending: false,
+			scope,
 			block,
 			pendingBatches: 0,
 			tentative: false,
@@ -6463,11 +6495,13 @@ function useTransitionImpl(
 		// finishes; publish() ignores a disposed block, and the batch releases the
 		// reference when its Action settles. No unmount-time cleanup is needed.
 	}
-	if (s.error !== undefined) {
-		const error = s.error.value;
+	const failed = s.queue === null ? s.value : foldHookQueue(s, null);
+	if (failed !== undefined) {
+		// A dropped render hasn't shown it. Without a @catch, the root reports it.
+		if (findTryHandler(block) !== null) journalRootProperty(s, 'error', s.error);
 		s.error = undefined;
 		if (CATCH_ARM_ENABLED) markContentSpent(block);
-		throw error;
+		throw failed.value;
 	}
 	return [s.isPending, s.start];
 }

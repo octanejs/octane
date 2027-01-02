@@ -1,5 +1,5 @@
 /** @jsxImportSource octane */
-import { useState } from 'octane';
+import { use, useState } from 'octane';
 import { derived$, query$, signal$, type SignalHandle } from 'octane/signals';
 
 export type LoopProps = { onRender: () => void };
@@ -20,6 +20,18 @@ export function CapturedObjectChain(props: LoopProps) @{
 		</button>
 		<output>{`${tick}:${v$.get()}`}</output>
 	</section>
+}
+
+/** No @pending around a @catch that waits for data. */
+export function LoopInWaitingCatch(props: LoopProps & { text: Promise<string> }) @{
+	@try {
+		<CapturedObjectChain onRender={props.onRender} />
+	} @catch (error) {
+		<WaitingLoopError message={(error as Error).message} text={props.text} />
+	}
+}
+function WaitingLoopError(props: { message: string; text: Promise<string> }) @{
+	<p>{props.message + use(props.text)}</p>
 }
 
 type Format = { suffix: string };

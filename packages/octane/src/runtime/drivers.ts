@@ -118,6 +118,7 @@ import {
 	cancelTransitionFall,
 	addTransitionHookToBatch,
 	publishTransitionHookBatch,
+	queueTransitionError,
 	fallTransitionHook,
 	markTransitionCue,
 	beginTransitionSlice,
@@ -628,6 +629,7 @@ export function installWarmRecord(): void {
 export let TRANSITION_HOOK_DRIVER: {
 	add: typeof addTransitionHookToBatch;
 	publish: typeof publishTransitionHookBatch;
+	queueError: typeof queueTransitionError;
 	cancelFall: typeof cancelTransitionFall;
 	fall: typeof fallTransitionHook;
 	splitsCue: typeof splitsTransitionCue;
@@ -639,6 +641,7 @@ export function installTransitionHookDriver(): void {
 	TRANSITION_HOOK_DRIVER ??= {
 		add: addTransitionHookToBatch,
 		publish: publishTransitionHookBatch,
+		queueError: queueTransitionError,
 		cancelFall: cancelTransitionFall,
 		fall: fallTransitionHook,
 		splitsCue: splitsTransitionCue,
