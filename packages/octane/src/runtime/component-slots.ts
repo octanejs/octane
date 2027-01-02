@@ -435,7 +435,8 @@ function clearHmrRange(block: Block): void {
 		const rangeEnd = document.createComment('/hmr');
 		if (staged) {
 			placeAtCommit(parent, rangeStart, start);
-			placeAtCommit(parent, rangeEnd, getNextSibling(start));
+			// Not before its neighbour: this commit may remove that one first.
+			placeAtCommit(parent, rangeEnd, start);
 			queueRootDeletion(null, start, start);
 		} else {
 			parent.insertBefore(rangeStart, start);

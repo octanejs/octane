@@ -962,6 +962,49 @@ describe('hmr — runtime wrapper', () => {
 		r.unmount();
 	});
 
+	// Each has a single root, which its refresh replaces. They all do it in one commit,
+	// in the order in which the file defines them.
+	it.each([
+		['the first one', ['First', 'Second']],
+		['the second one', ['Second', 'First']],
+	])(
+		'refreshes components beside each other, if the file defines %s first',
+		async (_name, order) => {
+			const source = (text: string) => `
+			import { useState } from 'octane';
+			export function First() @{
+				const [count, setCount] = useState(0);
+				<p onClick={() => setCount(count + 1)}>{'${text} first ' + count}</p>
+			}
+			export function Second() @{ <b>${text} second</b> }
+		`;
+			const initial = await compileHmrModule(source('old'), order, '/src/Two.tsrx');
+			const updated = await compileHmrModule(source('new'), order, '/src/Two.tsrx');
+			const App = await compileHmrComponent(
+				`
+				import { First, Second } from './Two.tsrx';
+				export function App() @{ <main><First /><Second /><First /></main> }
+			`,
+				'App',
+				'/src/App.tsrx',
+				{ './Two.tsrx': initial },
+			);
+			const r = mount(App);
+			r.click('p');
+			expect(r.find('main').textContent).toBe('old first 1old secondold first 0');
+
+			flushSync(() => {
+				for (const name of order) {
+					expect((initial[name] as any)[HMR].update(updated[name])).toBe(true);
+				}
+			});
+			expect(r.find('main').textContent).toBe('new first 1new secondnew first 0');
+			r.click('p');
+			expect(r.find('main').textContent).toBe('new first 2new secondnew first 0');
+			r.unmount();
+		},
+	);
+
 	it('keeps a refreshed child hidden until its Activity reveals', async () => {
 		const initialChild = await compileHmrComponent(
 			`
