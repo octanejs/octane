@@ -1253,19 +1253,22 @@ describe('direct dispatch (formAction(payload) outside a form)', () => {
 });
 
 describe('the error of a raw <form action={fn}>', () => {
-	type Where = 'component' | 'button' | 'arm' | 'row';
+	const places = ['component', 'button', 'arm', 'row', 'returned'] as const;
+	type Where = (typeof places)[number];
 	const mountForm = (action: () => void | Promise<void>, where: Where = 'component') => {
 		const reported: unknown[] = [];
 		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const el = document.body.appendChild(document.createElement('div'));
 		const root = createRoot(el, { onCaughtError: (error) => reported.push(error) });
 		const api = {} as PlainFormApi;
-		flushSync(() => root.render(CaughtPlainForm, { where, api, action }));
+		const render = () => flushSync(() => root.render(CaughtPlainForm, { where, api, action }));
+		render();
 		return {
 			el,
 			api,
 			reported,
 			logged,
+			render,
 			submit: () => submit(el, 'form', el.querySelector('button')!),
 			unmount: () => {
 				root.unmount();
@@ -1276,9 +1279,7 @@ describe('the error of a raw <form action={fn}>', () => {
 	};
 
 	it.each(
-		(['component', 'button', 'arm', 'row'] as const).flatMap((where) =>
-			['throws', 'rejects'].map((outcome) => [where, outcome] as const),
-		),
+		places.flatMap((where) => ['throws', 'rejects'].map((outcome) => [where, outcome] as const)),
 	)(
 		'shows in the @catch around it (%s, %s), and a reset brings it back',
 		async (where, outcome) => {
@@ -1318,23 +1319,46 @@ describe('the error of a raw <form action={fn}>', () => {
 		page.unmount();
 	});
 
-	it.each(['component', 'button', 'arm', 'row'] as const)(
-		'goes to the console if the form has gone (%s)',
-		async (where) => {
-			const reply = deferred();
-			const failure = new Error('offline');
-			const page = mountForm(() => reply.promise, where);
-			page.submit();
-			await settle();
-			flushSync(() => page.api.leave());
+	it.each(places)('goes to the console if the form has gone (%s)', async (where) => {
+		const reply = deferred();
+		const failure = new Error('offline');
+		const page = mountForm(() => reply.promise, where);
+		page.submit();
+		await settle();
+		flushSync(() => page.api.leave());
+		page.render();
+		reply.reject(failure);
+		await settle();
+		expect(page.el.textContent).toBe('next page');
+		expect(page.logged.mock.calls).toEqual([[failure]]);
+		expect(page.reported).toEqual([]);
+		page.unmount();
+	});
+
+	it.each(
+		places.flatMap((where) =>
+			['throws', 'rejects', 'rejects later'].map((outcome) => [where, outcome] as const),
+		),
+	)('goes to the console if the action itself leaves the form (%s, %s)', async (where, outcome) => {
+		const reply = deferred();
+		const failure = new Error('offline');
+		const page = mountForm(() => {
+			page.api.leave();
+			if (outcome === 'throws') throw failure;
+			return outcome === 'rejects' ? Promise.reject(failure) : reply.promise;
+		}, where);
+		page.submit();
+		await settle();
+		if (outcome === 'rejects later') {
+			expect(page.el.textContent).toBe('save');
 			reply.reject(failure);
 			await settle();
-			expect(page.el.textContent).toBe('next page');
-			expect(page.logged.mock.calls).toEqual([[failure]]);
-			expect(page.reported).toEqual([]);
-			page.unmount();
-		},
-	);
+		}
+		expect(page.el.textContent).toBe('next page');
+		expect(page.logged.mock.calls).toEqual([[failure]]);
+		expect(page.reported).toEqual([]);
+		page.unmount();
+	});
 
 	it('goes to the console if a newer submit of the form still runs or has worked', async () => {
 		const replies = [deferred(), deferred(), deferred()];

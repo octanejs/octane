@@ -2726,6 +2726,8 @@ export interface TransitionHookSlot extends QueuedCell {
 	tentative: boolean;
 	/** Profile-build-only hook source; the assignment is erased in normal bundles. */
 	profileSlot?: HookSlot;
+	/** The form whose Actions it starts (createFormHook). */
+	form?: HTMLFormElement;
 	start: (fn: () => void | Promise<unknown>) => void;
 	publish: (pending: boolean) => void;
 }

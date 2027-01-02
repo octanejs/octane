@@ -192,6 +192,7 @@ import {
 	snapshotSubmitDispatch,
 	publishRegisteredManualFormPending,
 	settleSubmitTransition,
+	holdFormError,
 	throwFormError,
 	flushFormResets,
 } from './actions.js';
@@ -601,6 +602,7 @@ export let SUBMIT_DISPATCH_DRIVER: {
 	snapshot: typeof snapshotSubmitDispatch;
 	publish: typeof publishRegisteredManualFormPending;
 	settle: typeof settleSubmitTransition;
+	holdError: typeof holdFormError;
 	throwError: typeof throwFormError;
 } | null = null;
 export function installSubmitDispatchDriver(): void {
@@ -609,6 +611,7 @@ export function installSubmitDispatchDriver(): void {
 		snapshot: snapshotSubmitDispatch,
 		publish: publishRegisteredManualFormPending,
 		settle: settleSubmitTransition,
+		holdError: holdFormError,
 		throwError: throwFormError,
 	};
 }

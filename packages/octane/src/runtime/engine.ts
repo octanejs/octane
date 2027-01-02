@@ -6271,6 +6271,10 @@ function failSyncTransition(
 	submitRec: SubmitDispatchRec | null,
 	hook?: TransitionHookSlot,
 ): void {
+	if (SUBMIT_DISPATCH_DRIVER && SUBMIT_DISPATCH_DRIVER.holdError(err, actionBatch, hook)) {
+		queueTransitionFall(actionBatch, submitRec);
+		return;
+	}
 	tickTransitionCount(-1);
 	if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
 	// Don't strand resets queued before the throw — they'd fire on an unrelated
@@ -6403,8 +6407,9 @@ function attachAsyncTransition(
 	promise.then(settle, (error) => {
 		settle();
 		// The newest start of a hook decides what shows, as in React.
-		if (hook?.starts === start) reportTransitionError(error, hook);
-		else console.error(error);
+		if (hook?.starts !== start) console.error(error);
+		else if (!SUBMIT_DISPATCH_DRIVER || !SUBMIT_DISPATCH_DRIVER.holdError(error, actionBatch, hook))
+			reportTransitionError(error, hook);
 	});
 }
 

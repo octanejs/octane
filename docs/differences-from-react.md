@@ -1307,8 +1307,10 @@ with `console.error`, where React drops it. A start inside the Action itself
 doesn't replace its error, where React drops that one too. While an Action of the
 hook runs, Octane can't tell such a start from a new one, except in event handlers.
 
-Without a `@catch`, the error of a plain `<form action={fn}>` is reported to
-`window`, and the page stays. React removes the root.
+The error of a `<form action={fn}>` shows after the updates of its Action, which can
+take the form off the page. If they wait for data or for another Action, so does the
+error. Without a `@catch`, it is reported to `window`, and the page stays. React
+removes the root.
 
 ## Attributes: native names, React's value rules
 

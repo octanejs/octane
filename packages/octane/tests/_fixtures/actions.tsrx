@@ -516,7 +516,7 @@ export interface PlainFormApi {
 }
 
 interface PlainFormProps {
-	where: 'component' | 'button' | 'arm' | 'row';
+	where: 'component' | 'button' | 'arm' | 'row' | 'returned';
 	api: PlainFormApi;
 	action: (data: FormData) => void | Promise<void>;
 }
@@ -527,10 +527,22 @@ function PlainForm(props: Pick<PlainFormProps, 'action'>) @{
 	</form>
 }
 
+function ReturnedPlainForm({ left, action }: Pick<PlainFormProps, 'action'> & { left: boolean }) {
+	return left ? (
+		<p>{'next page'}</p>
+	) : (
+		<form action={action}>
+			<button>{'save'}</button>
+		</form>
+	);
+}
+
 function PlainFormPage({ where, api, action }: PlainFormProps) @{
 	const [left, leave] = useState(false);
 	api.leave = () => leave(true);
-	@if (left) {
+	@if (where === 'returned') {
+		<ReturnedPlainForm left={left} action={action} />
+	} @else if (left) {
 		<p>{'next page'}</p>
 	} @else if (where === 'component') {
 		<PlainForm action={action} />

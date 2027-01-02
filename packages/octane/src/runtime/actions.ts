@@ -40,6 +40,7 @@ import {
 import {
 	transitionActionBatchForUpdate,
 	onTransitionBatchFinished,
+	reportTransitionError,
 	rootTransitionBatch,
 	startTransition,
 	type TransitionHookSlot,
@@ -315,11 +316,12 @@ function formTransition(
 	// A lite component renders in the Block of its parent.
 	const block = scope.block.block ? scope.block : (scope.block as any).ownerBlock;
 	if (findTryHandler(block) === null) return;
-	return ((form as any).$$formHook ??= createFormHook(scope, block)).start;
+	return ((form as any).$$formHook ??= createFormHook(form, scope, block)).start;
 }
 
-function createFormHook(scope: Scope, block: Block): TransitionHookSlot {
+function createFormHook(form: HTMLFormElement, scope: Scope, block: Block): TransitionHookSlot {
 	const hook = createTransitionHook(scope, block, noop);
+	hook.form = form;
 	const forms = (blockRare(block).forms ??= new Set());
 	forms.add(hook);
 	registerHookCleanup(scope, () => {
@@ -330,9 +332,41 @@ function createFormHook(scope: Scope, block: Block): TransitionHookSlot {
 	return hook;
 }
 
+/**
+ * The Action's own updates can take the form away, and its error then goes to the
+ * console. The component throws before they run, so the error waits until they show.
+ */
+export function holdFormError(
+	error: unknown,
+	batch: TransitionActionBatch,
+	hook: TransitionHookSlot | undefined,
+): boolean {
+	batch = rootTransitionBatch(batch);
+	if (hook?.form === undefined || batch.finished || (!batch.blocks.length && !batch.signals))
+		return false;
+	const start = hook.starts;
+	onTransitionBatchFinished(batch, () =>
+		// After the commit that this drain still has to make.
+		queueMicrotask(() => {
+			if (hook.starts === start) reportTransitionError(error, hook);
+			else console.error(error);
+		}),
+	);
+	return true;
+}
+
 /** Before the component's body runs (renderBlockInner). */
 export function throwFormError(block: Block): void {
-	block.rare?.forms?.forEach(throwTransitionError);
+	block.rare?.forms?.forEach((hook, _, forms) => {
+		const form = hook.form!;
+		if (form.isConnected) return throwTransitionError(hook);
+		// Returned JSX has no scope to clean up when its form goes.
+		forms.delete(hook);
+		(form as any).$$formHook = undefined;
+		hook.starts++;
+		if (hook.error !== undefined) console.error(hook.error.value);
+		hook.error = undefined;
+	});
 }
 
 function handleFormSubmit(
