@@ -51,6 +51,7 @@ import {
 	DYNAMIC_HOST_PROPS_USED,
 	markDynamicHostPropsUsed,
 	FRAGMENT_USED,
+	DANGER_HTML_EVER_ACTIVE,
 } from '../capability-flags.js';
 import { focusEntry } from '../focus-flag.js';
 import { renderBlock } from './signal-owners.js';
@@ -91,7 +92,9 @@ import { pendingWrites } from './signal-bindings.js';
 import {
 	updateTextValue,
 	writeComparedText,
+	DANGER_HTML_ACTIVE,
 	dangerHtmlChildrenError,
+	leaveRawHtml,
 	validateDangerouslySetInnerHTMLValue,
 	HTML_NS,
 	SVG_NS,
@@ -1141,18 +1144,21 @@ function reconcileDeoptHostImpl(
 		);
 	}
 	if (desc === null) setDeoptDesc(el, value);
-	const nodes = hasHostPropContent(value)
-		? null
-		: reconcileDeoptChildren(
-				el,
-				isHtmlTextareaType(value.type, elNs)
-					? textareaChildText(value.children, rejectTextareaChild)
-					: value.children,
-				ownerBlock,
-				defer,
-				pending,
-				elNs === SVG_NS && value.type === 'foreignObject' ? undefined : elNs,
-			);
+	let nodes: Node[] | null = null;
+	if (!hasHostPropContent(value))
+		nodes = reconcileDeoptChildren(
+			el,
+			isHtmlTextareaType(value.type, elNs)
+				? textareaChildText(value.children, rejectTextareaChild)
+				: value.children,
+			ownerBlock,
+			defer,
+			pending,
+			elNs === SVG_NS && value.type === 'foreignObject' ? undefined : elNs,
+		);
+	else if (defer && (el as any)[DANGER_HTML_ACTIVE] !== true && hasDangerHTML(value.props))
+		// Raw HTML takes the element over at commit. Its children leave first.
+		reconcileDeoptChildren(el, null, ownerBlock, true, pending, elNs);
 	if (desc !== null || nodes !== null)
 		queueDeoptOrder(applyDeoptOrder, el, owner, desc, nodes, null);
 	return el;
@@ -2234,8 +2240,10 @@ export function hostElementBody(d: ElementDescriptor, block: Block): void {
 	// One childSlot renders all children INTO the element (append; no anchor): it
 	// reconciles a single child (component/host/text) or an array (keyed list) and
 	// recurses into nested host-with-components subtrees uniformly. Skipped when
-	// dangerouslySetInnerHTML owns the content (see hasDangerHTML).
+	// dangerouslySetInnerHTML owns the content (see hasDangerHTML); children it
+	// takes the element over from unmount.
 	if (!hasHostPropContent(d)) deoptHostChildren(block, el, d, elNs);
+	else if (block.slots[0] !== undefined && hasDangerHTML(d.props)) unmountHostChildren(block, el);
 	if (desc !== null) queueDeoptOrder(applyDeoptOrder, el, block, desc, null, null);
 }
 
@@ -2321,7 +2329,22 @@ export function hostStringTagBody(d: ElementDescriptor, block: Block): void {
 	}
 	if (desc === null) setDeoptDesc(el, d);
 	if (!hasHostPropContent(d)) renderHostTagChildren(d, block, el);
+	else if (block.slots[0] !== undefined) unmountHostChildren(block, el);
 	if (desc !== null) queueDeoptOrder(applyDeoptOrder, el, block, desc, null, null);
+}
+
+/**
+ * Raw HTML has the host: what its children slot still holds from before unmounts.
+ * Next to raw HTML that stays, those are children that had to wait, and only the
+ * slot's own range goes.
+ */
+function unmountHostChildren(block: Block, el: Element): void {
+	const slot = block.slots[0];
+	const { ownerHost, borrowed } = slot;
+	if ((el as any)[DANGER_HTML_ACTIVE] === true) slot.ownerHost = slot.borrowed = null;
+	disposeReturnSlot(block, slot);
+	slot.ownerHost = ownerHost;
+	slot.borrowed = borrowed;
 }
 
 // Render a string-tag componentSlot's children into `el`. A FUNCTION child (the
@@ -2344,6 +2367,7 @@ function renderHostTagChildren(d: ElementDescriptor, block: Block, el: Element):
 		const state = block.slots[0] as HostTagChildrenSlot | undefined;
 		let child: Block;
 		if (state === undefined) {
+			if (DANGER_HTML_EVER_ACTIVE && (el as any)[DANGER_HTML_ACTIVE] === true) leaveRawHtml(el);
 			child = hostTagChildrenBlock(block, el, kids);
 			const slot: HostTagChildrenSlot = {
 				__kind: 'hostTagChildrenSlot',
@@ -2470,7 +2494,7 @@ export function teardownChildForSlot(state: ChildSlot): void {
 
 /**
  * Whether childSlot's pure-host → blocks upgrade adopts `host` for `d`: the same
- * element type in the same namespace, with no raw HTML on either side.
+ * element type in the same namespace.
  */
 export function adoptsPureHost(host: Node, d: ElementDescriptor, domParent: Node): boolean {
 	return (
@@ -2481,8 +2505,7 @@ export function adoptsPureHost(host: Node, d: ElementDescriptor, domParent: Node
 		isHostElementOfType(host as Element, d.type) &&
 		(host as Element).namespaceURI ===
 			(inferTagNs(d.type, deoptChildNamespace(domParent)) ?? HTML_NS) &&
-		!hasDangerHTML(d.props) &&
-		!hasDangerHTML(getDeoptDesc(host)?.props ?? null)
+		!hasDangerHTML(d.props)
 	);
 }
 
