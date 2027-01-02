@@ -66,7 +66,7 @@ import {
 import { isAdoptionControl } from './hydration-presentation.js';
 import { isHostElementOfType } from './host-props.js';
 import { isElementDescriptor, isHostDescriptor, isTextItem } from './elements.js';
-import { refreshBlockForContext } from './component-slots.js';
+import { refreshBlockForContext, singleRootStart } from './component-slots.js';
 import { mapSlot } from './child-slots.js';
 import {
 	frontierSentinel,
@@ -3361,6 +3361,8 @@ function mountItem<T>(
 		block.forSlot = forSlot;
 		block.key = key;
 		block.itemIndex = index;
+		const sliced = !detached && TRANSITION_ROOT_DRIVER && SLICE_ACTIVE;
+		const before = sliced ? lastBefore(parentNode, anchor) : null;
 		try {
 			renderBlock(block);
 		} catch (error) {
@@ -3379,9 +3381,10 @@ function mountItem<T>(
 		// `__block.parentNode.insertBefore(_root, __block.endMarker)`. Grab it
 		// and promote it to start === end. From now on `block.endMarker` is the
 		// actual element (so subsequent body re-renders insert nothing — the
-		// update path mutates the cached _b._el$N refs directly).
+		// update path mutates the cached _b._el$N refs directly). A branch that a
+		// later slice still has to fill leaves a pair of comments instead.
 		const root = (anchor === null ? parentNode.lastChild : anchor.previousSibling)!;
-		block.startMarker = root;
+		block.startMarker = sliced ? singleRootStart(before, root) : root;
 		block.endMarker = root;
 		return block;
 	}
