@@ -610,6 +610,42 @@ function Book({ id }) {
 A store with `persist.journal` settles a journaled write's uncertain outcome
 by itself after a restart; within a session, deciding it is the app's.
 
+### Saving while somebody types
+
+A field that saves with every key should keep its own text, and only send the
+writes. `defaultValue`, as in the dialog above, does that too.
+
+```tsx
+function BookTitle({ book }) {
+	const store = useDataStore();
+	const [title, setTitle] = useState(book.title);
+	return (
+		<input
+			value={title}
+			onInput={(event) => {
+				const typed = event.currentTarget.value;
+				setTitle(typed);
+				void store.write(renameBook, { id: book.id, title: typed }).catch(() => {});
+			}}
+		/>
+	);
+}
+```
+
+With `value={book.title}` instead, the field shows what the store last heard,
+and the next key builds on that. A feed that is late brings back the text from a
+few keys ago, and every letter typed since is then lost. Somebody else's change
+to another field does the same if its event is older than your last write: the
+event has your text as it was then.
+
+The store shows such an event, because it can't tell it from somebody putting an
+old value back. If you wrote to the record within the last 5 seconds, and neither
+this event nor an earlier one has what you wrote last, the store loads the reads
+that show the record and all open lists of its type again a second later. That
+repairs them if the feed leaves out your own writes, but letters lost in the
+field stay lost. The older text can stay until the next load if the feed's events
+overtake each other, or if your last write puts back what the record had before.
+
 ### Write order and dependencies
 
 - Writes with an effect on the same record are sent one at a time, in the
