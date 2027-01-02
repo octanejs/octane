@@ -26420,6 +26420,9 @@ function requiresTemplateNormalization(
 		return allowHeadHoists && headResourceKind(node) === 'style';
 	}
 	if (t !== 'Element' && t !== 'JSXElement') return false;
+	// The client has moved a split boundary's children to a module of their own.
+	// What they contain must not decide how the server compiles the JSX around them.
+	if (ctx !== null && isSplitHydrateBoundary(node, ctx)) return false;
 	if (isLongFormTemplateSentinel(node, parentNs, allowHeadHoists, ctx)) return true;
 
 	const tag = jsxTagName(node) || elementTagName(node);
