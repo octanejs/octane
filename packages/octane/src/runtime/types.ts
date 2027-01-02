@@ -581,6 +581,8 @@ export interface RootRenderOwner {
 	request: ((mode: 'urgent' | 'transition') => void) | null;
 	/** The transition the latest root.render request belongs to, or null (supersedeRootRequest). */
 	requestBatch: TransitionActionBatch | null;
+	/** Whether that request came while an urgent one still had to render (requestCommitted). */
+	followsUrgent?: boolean;
 	generation: number;
 	wakeable: PromiseLike<unknown> | null;
 	/** Lazily allocated only by adapters carrying metadata across fresh retry scopes. */

@@ -1768,6 +1768,11 @@ as soon as its data is ready, in a separate Suspense boundary or in the same one
 and its `isPending` falls and its `useOptimistic` values revert when it commits.
 Transitions that update the same state stay entangled and commit together, with
 only the latest value rendered, as do the boundaries a single transition suspends.
+So do the transitions of one `useTransition` in a root, which share one `isPending`.
+A transition over several roots shows in each of them once that root has its data,
+and `isPending` falls when every root shows it. React also commits all transitions
+of one event together. Octane keeps them independent, unless one component's render
+suspends with both of them.
 React has ten transition lanes and reuses them past ten, which can entangle
 transitions that share a lane. Octane tracks each transition separately and never
 does.

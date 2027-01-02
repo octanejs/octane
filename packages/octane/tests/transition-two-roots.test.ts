@@ -231,17 +231,18 @@ describe('a transition that waits while something else updates its root', () => 
 	);
 
 	it('shows what its callback sets after it took a change back', async () => {
-		const { page, count } = await begin();
+		const { page } = await begin();
 		await act(() =>
 			page.page.start.A(() => {
 				page.change('A', 'state');
 				page.change('A', 'state', 'old');
-				flushSync(count);
+				flushSync(() => {});
 				page.change('A', 'state');
 			}),
 		);
+		expect(page.text('A')).toBe('old 0, pending, no data');
 		await act(() => page.answer('A new'));
-		expect(page.text('A')).toBe('new 1, idle, data of A new');
+		expect(page.text('A')).toBe('new 0, idle, data of A new');
 		page.close();
 	});
 

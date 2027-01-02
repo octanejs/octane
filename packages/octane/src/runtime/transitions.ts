@@ -926,10 +926,15 @@ export function hasTurns(rendered: boolean): boolean {
  */
 export function takeTurns(free: boolean): void {
 	for (const wait of TRANSITION_WAITS ?? []) {
-		if (QUEUE.length !== 0 || TRANSITION_QUEUE.length !== 0 || hasPausedTransitions()) return;
+		const group = rootTransitionBatch(wait.batch);
+		// A component that reads a store for the first time waits with the store's transition.
+		if (
+			!(STORE_USED && group.storeWrite) &&
+			(QUEUE.length !== 0 || TRANSITION_QUEUE.length !== 0 || hasPausedTransitions())
+		)
+			return;
 		// Nothing renders if, for example, the group also waits in another root.
-		if (wait.turn && !(free && (wait.phase === FALLBACK || needsMore(wait))))
-			renderGroup(rootTransitionBatch(wait.batch));
+		if (wait.turn && !(free && (wait.phase === FALLBACK || needsMore(wait)))) renderGroup(group);
 	}
 }
 
@@ -1498,10 +1503,12 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
 	const previous = rootRequestBatch(owner);
 	const batch = render && isTransitionUpdateContext() ? transitionActionBatchForUpdate() : null;
 	// The first render of a root is synchronous.
-	owner.requestBatch = owner.current === null ? null : batch;
-	if (batch !== null && owner.current !== null) {
-		noteTransitionBlock(joinTransition(batch, owner), owner.current);
-		(batch.updates ??= []).push(null, owner.current);
+	const root = owner.current?.disposed === false ? owner.current : null;
+	owner.requestBatch = root === null ? null : batch;
+	owner.followsUrgent = urgentRequestWaits(owner);
+	if (batch !== null && root !== null) {
+		noteTransitionBlock(joinTransition(batch, owner), root);
+		(batch.updates ??= []).push(null, root);
 	}
 	if (previous === null) return;
 	releaseRequestHolds(owner, previous);
@@ -1515,19 +1522,20 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
  */
 export function requestWaits(owner: RootRenderOwner): boolean {
 	const batch = rootRequestBatch(owner);
-	if (batch === null) return false;
-	const root = owner.current!;
-	return (
-		!transitionBatchReady(batch, owner) ||
-		(owner.request !== null && root.pending && root.pendingMode !== 'transition')
-	);
+	return batch !== null && (!transitionBatchReady(batch, owner) || urgentRequestWaits(owner));
+}
+
+function urgentRequestWaits(owner: RootRenderOwner): boolean {
+	const root = owner.current;
+	return owner.request !== null && root!.pending && root!.pendingMode !== 'transition';
 }
 
 /** A later request no longer supersedes this one. After an urgent one, a transition's can still come. */
 export function requestCommitted(owner: RootRenderOwner): void {
-	if (owner.requestBatch !== null && owner.current?.currentRenderMode === 'urgent')
+	if (owner.requestBatch !== null && owner.followsUrgent) {
+		owner.followsUrgent = false;
 		retryRootRequest(owner, owner.generation);
-	else owner.requestBatch = null;
+	} else owner.requestBatch = null;
 }
 
 function releaseRequestHolds(owner: RootRenderOwner, batch: TransitionActionBatch): void {
