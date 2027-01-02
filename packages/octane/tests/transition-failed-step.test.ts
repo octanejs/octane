@@ -5,6 +5,7 @@ import { getTransitionFallbackTimeout, setTransitionFallbackTimeout } from 'octa
 import {
 	BasketPage,
 	HostedPage,
+	LeavePage,
 	OrderPage,
 	Page,
 	PartsPage,
@@ -47,6 +48,7 @@ async function mountPage(options: Options, Component = Page, props = {}) {
 		setLines: (lines: (string | Promise<string> | null)[]) => void;
 		setShelf: (name: string) => void;
 		setMode: (mode: string) => void;
+		leave: () => void;
 	};
 	const root = createRoot(container, {
 		onCaughtError: (error) => caught.push((error as Error).message),
@@ -123,6 +125,18 @@ describe('a fallback mounted by a failed transition', () => {
 		expect(visible()).toBe('updating. title old. price 10.');
 		await act(async () => load('sorry:'));
 		expect(visible()).toBe('idle. sorry: no price.');
+		expect(uncaught).toEqual([]);
+	});
+
+	it.each(cases)('ends when the visitor leaves while it waits: $name', async (options) => {
+		const { page, uncaught, fail, visible } = await mountPage(
+			{ ...options, near: loading().text },
+			LeavePage,
+		);
+		await fail(options.steps);
+		expect(visible()).toBe('updating. title old. price 10.');
+		await act(async () => page.leave());
+		expect(visible()).toBe('idle. next page.');
 		expect(uncaught).toEqual([]);
 	});
 

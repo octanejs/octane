@@ -99,6 +99,30 @@ export function Page(props) @{
 	</>
 }
 
+function Visit(props) @{
+	const { page } = props;
+	const [left, setLeft] = useState(false);
+	page.leave = () => setLeft(true);
+	@if (left) {
+		<p>{'next page. '}</p>
+	} @else {
+		<Near page={page} />
+	}
+}
+
+/** The @try goes when the visitor leaves. Another one with a @pending is around the page. */
+export function LeavePage(props) @{
+	const { page } = props;
+	<>
+		<Cue page={page} />
+		@try {
+			<Visit page={page} />
+		} @pending {
+			<p>{'loading page. '}</p>
+		}
+	</>
+}
+
 function Basket(props) @{
 	const [basket, setBasket] = useState('empty');
 	props.page.setBasket = setBasket;
