@@ -4477,7 +4477,7 @@ function vtFlush(
 }
 
 /** Drain pending passive effects ahead of a render pass (see flush()). */
-function drainPassivesBeforeRender(): void {
+export function drainPassivesBeforeRender(): void {
 	if (PASSIVE_EFFECTS && (effectQueues[PASSIVE].length > 0 || pendingPassiveUnmounts.length > 0)) {
 		if (DEFERRED_LAYOUT_DRIVER && DEFERRED_LAYOUT_DRIVER.holdPassivesBeforeRender()) return;
 		drainPassiveEffects();
