@@ -557,6 +557,8 @@ export interface Entry {
 	readonly tags: readonly string[];
 	base: unknown;
 	hasBase: boolean;
+	/** Writes confirmed during a late first load, which its reply can lack. Only this read shows them. */
+	lacks: Operation[] | undefined;
 	/** Entity names the confirmed value selects. */
 	names: Set<string>;
 	/** When `base` loaded, as far as its age goes: never before this tab asked for it. */
@@ -664,8 +666,6 @@ export interface Operation {
 	readonly undecided: Map<Entry, ConfirmedCopy>;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
 	settledSeq: number;
-	/** Every read with a value has it. Only a first load that finished without it still shows it. */
-	landed?: boolean;
 	/** The record in the reply, if it had one. */
 	replied?: any;
 }
@@ -1367,7 +1367,7 @@ export function createStore(
 	/** A record as `entry` shows it: the shared copy with every outstanding edit applied. */
 	function latest(entry: Entry, entity: Entity<any>, id: string): unknown {
 		let value = relatedRecord(entry, entity, id);
-		for (const operation of operations) {
+		for (const operation of editsOf(entry)) {
 			const { effect } = operation.write;
 			if (effect?.entity.name !== entity.name || operation.entityId !== id) continue;
 			if (!shows(operation, entry)) continue;
@@ -1409,34 +1409,26 @@ export function createStore(
 		);
 	}
 
-	/** Whether every value has the write, and `entry` isn't a first load that finished without it. */
-	const landed = (operation: Operation, entry: Entry) =>
-		operation.landed && !operation.undecided.has(entry);
+	/** The edits to apply to a read's value, in submission order. */
+	const editsOf = ({ lacks }: Entry) => (lacks ? [...lacks, ...operations] : operations);
 
 	function shows(operation: Operation, entry: Entry): boolean {
 		if (operation.status !== 'confirmed') return true;
-		if (entry.baseSeq >= operation.settledSeq || landed(operation, entry)) return false;
-		const { effect } = operation.write;
-		// Somebody else has removed the created record since.
-		if (
-			effect!.kind === 'create' &&
-			removedAt(recordKey(effect!.entity, operation.entityId)) > operation.settledSeq
-		)
-			return false;
+		if (entry.baseSeq >= operation.settledSeq) return false;
 		const decided = !missed(operation, entry);
 		// A conflicting row is shared by every view, even one loaded before the edit.
 		if (decided && operation.overtaken && entry.span) return false;
 		// A list can omit a created row without selecting its ID.
 		if (
 			decided &&
-			(operation.overtaken || effect!.kind === 'create') &&
+			(operation.overtaken || operation.write.effect?.kind === 'create') &&
 			predatesRead(operation, entry)
 		)
 			return false;
 		if (!entry.span) return true;
 		// A view reads the shared record, which may postdate the view's own load.
-		const record = records.get(effect!.entity.name)?.get(operation.entityId);
-		if (!record) return effect!.kind !== 'remove';
+		const record = records.get(operation.write.effect!.entity.name)?.get(operation.entityId);
+		if (!record) return operation.write.effect!.kind !== 'remove';
 		return record.seq < operation.settledSeq;
 	}
 
@@ -2011,17 +2003,16 @@ export function createStore(
 		const table = records.get(of.name);
 		const merged = new Map(span.rows);
 		// An edit can move a record into the span from anywhere in the table.
-		for (const operation of operations) {
-			const { write, entityId } = operation;
+		const edits = editsOf(entry);
+		for (const { write, entityId } of edits) {
 			if (write.effect?.entity.name !== of.name || merged.has(entityId)) continue;
-			if (landed(operation, entry)) continue;
 			const record = table?.get(entityId);
 			if (record) merged.set(entityId, record.value);
 		}
 		const edited = new Set<string>();
 		let rollback: string[] | undefined;
 		let unsettled = false;
-		for (const operation of operations) {
+		for (const operation of edits) {
 			const { effect } = operation.write;
 			if (effect?.entity.name !== of.name || !shows(operation, entry)) continue;
 			if (operation.status !== 'confirmed') unsettled = true;
@@ -2156,7 +2147,8 @@ export function createStore(
 
 	/** The confirmed value with every outstanding edit applied, in submission order. */
 	function project(entry: Entry, confirmedOnly = false): unknown {
-		if (!entry.read.entities || (operations.length === 0 && records.size === 0)) return entry.base;
+		const edits = editsOf(entry);
+		if (!entry.read.entities || (edits.length === 0 && records.size === 0)) return entry.base;
 		let selected: EntitySelection[];
 		try {
 			selected = selections(entry.read, entry.base);
@@ -2186,7 +2178,7 @@ export function createStore(
 					}
 				}
 			}
-			for (const operation of operations) {
+			for (const operation of edits) {
 				if (confirmedOnly && operation.status !== 'confirmed') continue;
 				const { effect } = operation.write;
 				if (effect?.entity.name !== entity.name || !shows(operation, entry)) continue;
@@ -2404,6 +2396,7 @@ export function createStore(
 		entry.base = undefined;
 		entry.retained = null;
 		entry.hasBase = false;
+		entry.lacks = undefined;
 		entry.feedAt = undefined;
 		entry.names = new Set();
 		entry.snapshot = null;
@@ -2451,27 +2444,13 @@ export function createStore(
 		}, entry.read.keep);
 	}
 
-	/** Confirmed edits that every value includes, but a first load under way may not. */
-	let landing: Operation[] = [];
-
 	/** Drop confirmed edits that every remaining value already includes. */
 	function collect(): void {
-		const late = [...entries.values()].filter((entry) => !entry.hasBase && entry.busy?.late);
-		if (!late.length) landing = [];
 		operations = operations.filter((operation) => {
 			if (operation.status !== 'confirmed') return true;
-			const { name } = operation.write.effect!.entity;
-			for (const entry of entries.values())
+			const name = operation.write.effect!.entity.name;
+			for (const entry of entries.values()) {
 				if (entry.hasBase && entry.names.has(name) && shows(operation, entry)) return true;
-			if (
-				late.some((entry) => {
-					const names = namesOf(entry);
-					return !names.size || names.has(name);
-				})
-			) {
-				operation.landed = true;
-				operation.undecided.clear();
-				landing.push(operation);
 			}
 			return false;
 		});
@@ -2898,14 +2877,14 @@ export function createStore(
 				touch(entry);
 			}, entry.read.expire - age);
 		}
+		entry.lacks = entry.lacks?.filter(
+			(operation) => operation.settledSeq > baseSeq && !operations.includes(operation),
+		);
 		// The writes that overtook this first load can be missing in it until the next one.
-		if (late) {
-			operations = [...landing, ...operations];
-			landing = [];
-			for (const operation of operations)
+		if (late)
+			for (const operation of editsOf(entry))
 				if (entry.names.has(operation.write.effect?.entity.name!))
 					operation.undecided.set(entry, confirmedCopy(entry, operation));
-		}
 		collect();
 		return refreshing ? retry || omitted : kept || (seed && omitted);
 	}
@@ -4100,6 +4079,7 @@ export function createStore(
 			tags: tagsFor(read.tags, input),
 			base: undefined,
 			hasBase: false,
+			lacks: undefined,
 			names: new Set(),
 			fetchedAt: 0,
 			requestedAt: undefined,
@@ -4432,7 +4412,10 @@ export function createStore(
 				operation.undecided.delete(entry);
 		// Writes can't hold a first load up for longer than a feed can.
 		for (const entry of reload)
-			if (!entry.hasBase && entry.abort && overdue(entry)) reload.delete(entry);
+			if (!entry.hasBase && entry.abort && overdue(entry)) {
+				reload.delete(entry);
+				if (operation.write.effect) (entry.lacks ??= []).push(operation);
+			}
 		reloadAll(reload, confirmedAt);
 		if (!operation.write.effect) operations = operations.filter((item) => item !== operation);
 		collect();
@@ -4872,7 +4855,7 @@ export function createStore(
 			}
 		// An edit retained for an older read would replay over this undated value too.
 		let edits: Set<string> | undefined;
-		for (const { status, write, entityId } of chunk ? operations : []) {
+		for (const { status, write, entityId } of chunk ? editsOf(entry) : []) {
 			const { effect } = write;
 			if (status !== 'confirmed' || !effect) continue;
 			// Creates also append to lists that don't contain the new ID.
@@ -5088,7 +5071,7 @@ export function createStore(
 			closing?.emit({ type: retirement ? 'retire' : 'dispose', cause });
 		// Writes waiting on a create must settle too, or they would never end.
 		for (const operation of operations) operation.gate?.reject(new DataRetiredError());
-		operations = landing = [];
+		operations = [];
 		queues.clear();
 		assigned.clear();
 		clearHostTimeout(checking);
