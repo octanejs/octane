@@ -3205,9 +3205,9 @@ function commitResume(state: TrySlot): void {
  * not its render, writes the DOM, and a suspended retry touches none. One that
  * runs inside a render already joins that render's transaction.
  */
-export function inBoundaryRender<A extends unknown[]>(
-	state: TrySlot,
-	run: (state: TrySlot, ...args: A) => void,
+export function inBoundaryRender<S extends TrySlot | ErrorSlot, A extends unknown[]>(
+	state: S,
+	run: (state: S, ...args: A) => void,
 	...args: A
 ): void {
 	const frame = ROOT_RENDER_TRANSACTION === null ? beginDetachedBoundaryRender(state) : null;
