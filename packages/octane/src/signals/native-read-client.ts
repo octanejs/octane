@@ -252,6 +252,8 @@ interface UnpublishedRef {
 export interface NativeReadPublications {
 	stampPublication(owner: PublicationOwner, queues: readonly (readonly object[])[]): void;
 	stampQueuedPublication(owner: PublicationOwner, entry: object): void;
+	/** Keeps the owner's publication current after its generation has changed. */
+	renumberPublication(owner: PublicationOwner): void;
 	publicationCurrent(entry: object): boolean;
 	deferRef(entry: object, target: object, ref: unknown): void;
 	unpublishedRef(target: object, ref: unknown): boolean;
@@ -276,13 +278,19 @@ export function createNativeReadPublications(
 
 	return {
 		stampPublication(owner, queues) {
-			const publication: Publication = { owner, generation: owner.generation };
-			ownerPublications.set(owner, publication);
+			let publication = ownerPublications.get(owner);
+			// The commit that this one may run in has to stay current with it.
+			if (publication === undefined || publication.generation !== owner.generation)
+				ownerPublications.set(owner, (publication = { owner, generation: owner.generation }));
 			for (const queue of queues) for (const entry of queue) publications.set(entry, publication);
 		},
 		stampQueuedPublication(owner, entry) {
 			const publication = ownerPublications.get(owner);
 			if (publication !== undefined) publications.set(entry, publication);
+		},
+		renumberPublication(owner) {
+			const publication = ownerPublications.get(owner);
+			if (publication !== undefined) publication.generation = owner.generation;
 		},
 		publicationCurrent(entry) {
 			const publication = publications.get(entry);
