@@ -91,6 +91,16 @@ describe('<style> text', () => {
 		hydrateWithoutWarnings(() => createElement('style', null, css), undefined, html, 'style');
 	});
 
+	it('keeps an already escaped < one CSS escape in compiled style text', () => {
+		for (const [source, expected] of [
+			['.\\<md\\:flex{display:flex}', '.\\3c md\\:flex{display:flex}'],
+			['.a{content:"\\\\<md"}', '.a{content:"\\\\\\3c md"}'],
+		]) {
+			const { html } = ServerRuntime.renderToString(server['ServerRenderedStyle'], { source });
+			expect(parseFragment(html).querySelector('style')?.textContent).toBe(expected);
+		}
+	});
+
 	it('keeps static nesting readable and writes tag-like static text as a CSS escape', () => {
 		const nesting = ServerRuntime.renderToString(server['StaticNestingStyle']).html;
 		expect(parseFragment(nesting).querySelector('style')?.textContent).toBe(
