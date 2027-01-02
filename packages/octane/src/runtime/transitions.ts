@@ -43,6 +43,7 @@ import {
 	setSliceState,
 	resolveSlot,
 	ensureTransitionDrivers,
+	IDLE_ACTIONS,
 } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
 import type { ScheduledVisibilityOwner } from './suspense.js';
@@ -1671,6 +1672,7 @@ function queuePausedBlock(
 	unqueued = false,
 ): void {
 	CONSUMED_TRANSITION_BLOCKS?.delete(block);
+	if (IDLE_ACTIONS) IDLE_ACTIONS.blocks.delete(block);
 	if (!block.pending) {
 		block.pending = true;
 		block.pendingMode = 'transition';
