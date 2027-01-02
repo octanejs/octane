@@ -1481,13 +1481,21 @@ function deferSingleRootSlot(
 	b: Block,
 ): boolean {
 	if (hydrating) return false;
-	if (state.anchor !== null && state.anchor.parentNode === null)
-		return TRANSITION_ROOT_DRIVER!.deferIfYielded(b);
+	// A detached row or arm lands by its root: put off, a render that suspends would leave none.
+	if (state.anchor !== null && state.anchor.parentNode === null) return false;
 	if (usesFrontier(parentBlock, domParent) || !TRANSITION_ROOT_DRIVER!.checkYield()) return false;
 	const tmp = document.createComment('');
 	domParent.insertBefore(tmp, state.anchor);
 	journalUndo(() => tmp.remove());
 	b.endMarker = tmp;
+	// A render that waits for data has added nothing: `tmp` keeps its place, as the end of a pair.
+	const hold = (): void => {
+		const start = document.createComment('');
+		tmp.parentNode!.insertBefore(start, tmp);
+		journalUndo(() => start.remove());
+		replaceSharedBlockBoundary(b.parentBlock, tmp, tmp, start, tmp);
+		b.startMarker = start;
+	};
 	const mode = CURRENT_BLOCK?.currentRenderMode ?? 'transition';
 	const deferred = CURRENT_BLOCK?.currentRenderDeferred ?? false;
 	TRANSITION_ROOT_DRIVER!.defer(
@@ -1503,8 +1511,8 @@ function deferSingleRootSlot(
 				renderBlock(b);
 			} finally {
 				const last = tmp.previousSibling;
-				tmp.remove();
 				if (last !== null && last !== beforeMount) {
+					tmp.remove();
 					// A self-marked parent, such as a keyed row whose only child is
 					// this component, took `tmp` as its boundary at mount.
 					replaceSharedBlockBoundary(
@@ -1516,14 +1524,15 @@ function deferSingleRootSlot(
 					);
 					b.startMarker = ROOT_SUSPENSE ? singleRootStart(beforeMount, last) : last;
 					b.endMarker = last;
-				} else if (b.endMarker === tmp) {
-					b.endMarker = state.anchor;
-				}
+				} else if (b.endMarker === tmp) hold();
+				else tmp.remove();
 			}
 		},
 		() => {
-			tmp.remove();
-			if (!b.disposed && b.endMarker === tmp) b.endMarker = state.anchor;
+			// A component before this one waits: a later render fills the place.
+			if (b.disposed || b.endMarker !== tmp) tmp.remove();
+			else if (tmp.parentNode !== null) hold();
+			else b.endMarker = state.anchor;
 		},
 	);
 	return true;
