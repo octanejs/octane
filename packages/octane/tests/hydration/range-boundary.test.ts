@@ -12,8 +12,10 @@ import {
 	BoundaryClient,
 	BoundaryFailingCleanupClient,
 	BoundaryFailingListClient,
+	BoundaryFailingMessageClient,
 	BoundaryFailingShellClient,
 	BoundaryFailingSuspenseClient,
+	BoundaryKeyedPageClient,
 	BoundaryLeavingCleanupClient,
 	BoundaryListClient,
 	BoundaryNestedListClient,
@@ -603,6 +605,55 @@ describe('hydration range boundary', () => {
 		root.unmount();
 		expect(container.textContent).toBe('');
 	});
+
+	it('takes the message of a boundary along as it fails itself and an outer @catch shows that', async () => {
+		const shell = { fail: (_failed: boolean) => {}, left: [] as string[] };
+		container.innerHTML = ServerRuntime.renderToString(server.ServerShell, { shell }).html;
+		const root = hydrateRoot(container, BoundaryFailingMessageClient, { shell });
+		flushSync(() => {});
+		for (let round = 1; round <= 2; round++) {
+			await act(() => flushSync(() => shell.fail(true)));
+			expect(container.textContent).toBe('shell failed');
+			await act(() => container.querySelector<HTMLElement>('#range-boundary-message')!.click());
+			expect(container.textContent).toBe('message failed');
+			await act(() => container.querySelector<HTMLElement>('#range-boundary-error')!.click());
+			expect(container.textContent).toBe('count 0');
+		}
+		root.unmount();
+		expect(container.textContent).toBe('');
+	});
+
+	it.each([['before'], ['after']])(
+		'takes the fallback along as the key around a hydrated <Suspense> changes %s the data arrives',
+		async (when) => {
+			const content: Parameters<typeof BoundaryKeyedPageClient>[0]['content'] = {
+				fails: null,
+				set: () => {},
+			};
+			container.innerHTML = ServerRuntime.renderToString(server.ServerListSelection).html;
+			const button = container.querySelector('#range-boundary-counter');
+			const root = hydrateRoot(container, BoundaryKeyedPageClient, { page: 'a', content });
+			flushSync(() => {});
+			expect(container.querySelector('#range-boundary-counter')).toBe(button);
+			let arrive!: () => void;
+			const value = { ready: false, promise: new Promise<void>((resolve) => (arrive = resolve)) };
+			await act(() => flushSync(() => content.set(value)));
+			expect(container.textContent).toBe('loading');
+			const data = () => {
+				value.ready = true;
+				arrive();
+			};
+			if (when === 'after') await act(data);
+			await act(() =>
+				flushSync(() => root.render(BoundaryKeyedPageClient, { page: 'b', content })),
+			);
+			expect(container.textContent).toBe('count 0');
+			if (when === 'before') await act(data);
+			expect(container.textContent).toBe('count 0');
+			root.unmount();
+			expect(container.textContent).toBe('');
+		},
+	);
 
 	it.each(
 		(['effect', 'layout effect'] as const).flatMap((cleanup) => [

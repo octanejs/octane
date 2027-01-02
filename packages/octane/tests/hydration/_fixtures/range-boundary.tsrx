@@ -403,6 +403,36 @@ export function BoundaryFailingShellClient(props: { shell: ShellHandle }) @{
 
 BoundaryFailingShellClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';
 
+function FailingMessage(props: { error: unknown }) @{
+	const [failed, setFailed] = useState(false);
+	if (failed) throw new Error('message failed');
+	<button id="range-boundary-message" onClick={() => setFailed(true)}>
+		{(props.error as Error).message as string}
+	</button>
+}
+
+function ReturnedChildren(props: ChildProps) {
+	return <>{props.children}</>;
+}
+
+export function BoundaryFailingMessageClient(props: { shell: ShellHandle }) @{
+	<Passthrough>
+		@try {
+			<ReturnedChildren>
+				@try {
+					<FailingShell shell={props.shell} />
+				} @catch (error) {
+					<FailingMessage {error} />
+				}
+			</ReturnedChildren>
+		} @catch (error, reset) {
+			<ShellFailure {error} {reset} />
+		}
+	</Passthrough>
+}
+
+BoundaryFailingMessageClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';
+
 interface CleanupContent {
 	/** The kind of the one cleanup that throws. */
 	fails: 'effect' | 'layout effect' | null;
@@ -458,6 +488,28 @@ export function BoundaryFailingCleanupClient(props: CleanupProps) @{
 }
 
 BoundaryFailingCleanupClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';
+
+export function BoundaryKeyedPageClient(props: { page: string; content: CleanupContent }) {
+	return createElement(
+		Passthrough,
+		{},
+		createElement(
+			Children,
+			{ key: props.page },
+			createElement(
+				Suspense as ComponentBody<BoundaryConfig>,
+				{ fallback: 'loading' },
+				createElement(
+					BoundaryHost,
+					{},
+					createElement(DeferredInteractive, { content: props.content }),
+				),
+			),
+		),
+	);
+}
+
+BoundaryKeyedPageClient[HYDRATION_RANGE_BOUNDARY] = 'passthrough';
 
 interface HydratedCleanupProps extends CleanupProps {
 	/** What the layout effect of each message has seen. */
