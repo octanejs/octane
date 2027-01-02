@@ -214,3 +214,12 @@ export function ReloadInErrorBoundary(props: Reload) @{
 		<Orders {...props} />
 	</ErrorBoundary>
 }
+
+export function ReloadBelowPending(props: Reload & { page: (props: Reload) => unknown }) @{
+	const Page = props.page;
+	@try {
+		<Page request={props.request} again={props.again} />
+	} @pending {
+		<p class="wait">loading</p>
+	}
+}

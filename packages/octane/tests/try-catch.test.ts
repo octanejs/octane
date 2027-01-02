@@ -13,6 +13,7 @@ import {
 	Nested,
 	ReloadInCatch,
 	ReloadInErrorBoundary,
+	ReloadBelowPending,
 	StatefulInside,
 	ChildrenBoundaryHost,
 } from './_fixtures/try-catch.tsrx';
@@ -71,11 +72,12 @@ describe.each([
 	['ErrorBoundary', ReloadInErrorBoundary],
 ] as const)('reset() in %s, when the content has to load again', (_name, Page) => {
 	/** Shows the error of a failed request. Each click on its button starts a new one. */
-	async function openFailed(press: (reset: () => void) => void) {
+	async function openFailed(press: (reset: () => void) => void, belowPending = false) {
 		const requests: PromiseWithResolvers<string>[] = [];
 		const ask = () => requests.push(Promise.withResolvers<string>());
 		ask();
-		const page = mount(Page, {
+		const page = mount(belowPending ? ReloadBelowPending : Page, {
+			page: Page,
 			request: () => requests.at(-1)!.promise,
 			again: (reset: () => void) => {
 				ask();
@@ -98,6 +100,33 @@ describe.each([
 			expect(page.find('button').textContent).toBe('first');
 
 			await act(() => requests[1].resolve('orders'));
+			expect(page.findAll('button')).toHaveLength(0);
+			expect(page.find('.ok').textContent).toBe('orders');
+		} finally {
+			page.unmount();
+		}
+	});
+
+	it('shows the content after a transition below another @pending', async () => {
+		const { page, requests } = await openFailed((reset) => startTransition(reset), true);
+		try {
+			await act(() => page.click('button'));
+			expect(page.find('button').textContent).toBe('first');
+
+			await act(() => requests[1].resolve('orders'));
+			expect(page.findAll('button')).toHaveLength(0);
+			expect(page.find('.ok').textContent).toBe('orders');
+		} finally {
+			page.unmount();
+		}
+	});
+
+	it('uses the new request of a second click while the first one is still open', async () => {
+		const { page, requests } = await openFailed((reset) => reset());
+		try {
+			await act(() => page.click('button'));
+			await act(() => page.click('button'));
+			await act(() => requests[2].resolve('orders'));
 			expect(page.findAll('button')).toHaveLength(0);
 			expect(page.find('.ok').textContent).toBe('orders');
 		} finally {
