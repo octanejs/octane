@@ -648,6 +648,29 @@ export function publishTransitionHookBatch(batch: TransitionActionBatch): void {
 	}
 }
 
+/**
+ * Whether others keep `root` from ending: a wait of its entangled group, or an open Action, unless
+ * that set every state back to the value on screen. Then the transition is over, as in React.
+ */
+export function waitsForGroup(root: TransitionActionBatch): boolean {
+	return (
+		root.suspended !== 0 || (root.waiting !== 0 && (root.blocks.length === 0 || changesState(root)))
+	);
+}
+
+function changesState({ updates, signals, storeWrite, members }: TransitionActionBatch): boolean {
+	if (signals || storeWrite !== undefined) return true;
+	for (let i = 0; updates !== undefined && i < updates.length; i += 2) {
+		const cell = updates[i] as QueuedCell | null;
+		if (
+			!(updates[i + 1] as Block).disposed &&
+			(cell === null || !Object.is(latestHookValue(cell, null), cell.value))
+		)
+			return true;
+	}
+	return members?.some(changesState) === true;
+}
+
 // Named function expression so self-recursion alone cannot keep it when
 // TRANSITION_ROOT_DRIVER folds away.
 export const finishTransitionHookBatch = function finishTransitionHookBatch(
@@ -655,10 +678,11 @@ export const finishTransitionHookBatch = function finishTransitionHookBatch(
 ): void {
 	if (!batch.workComplete || batch.pendingActions !== 0 || (batch.pendingHolds ?? 0) !== 0) return;
 	const root = rootTransitionBatch(batch);
-	// No member finishes while one of them waits.
-	if (root.suspended !== 0) return;
-	// An entangled batch finishes with the batch it joined, and can be the last that one needs.
-	if (root !== batch && !root.finished) return finishTransitionHookBatch(root);
+	if (!root.finished) {
+		if (waitsForGroup(root)) return;
+		// An entangled batch finishes with the batch it joined, and can be the last that one needs.
+		if (root !== batch) return finishTransitionHookBatch(root);
+	}
 	batch.finished = true;
 	publishTransitionBatchFinished(batch);
 	if (TRANSITION_HOOK_DRIVER && batch.hooksPending) TRANSITION_HOOK_DRIVER.finishPending(batch);
@@ -892,16 +916,14 @@ function renderGroup(group: TransitionActionBatch): void {
 			for (const wakeable of wait.stops.values()) if (wakeable === undefined) phase = FALLBACK;
 			setWaitPhase(wait, phase);
 		}
-	const ready = transitionBatchReady(group);
-	if (ready) retryTransitionBatch(group, true, false);
+	if (transitionBatchReady(group)) retryTransitionBatch(group, true, false);
 	for (const { owner, request, stops } of waits)
 		// A root that stopped renders its latest request, which the held state may sit below.
 		if (request !== -1 || stops.has(owner))
 			retryRootRequest(owner, stops.has(owner) ? owner.generation : request);
 	// isPending falls with that render, not before it.
-	if (ready || !waits[0]?.folded)
-		for (const { batch } of waits)
-			if (!batch.pendingHolds) retryTransitionBatch(batch, false, true);
+	for (const { batch } of waits)
+		if (!batch.pendingHolds) retryTransitionBatch(batch, false, true);
 }
 
 /** Render what waits at a suspended root now. */
@@ -1196,6 +1218,7 @@ export function queueTransitionUpdate(
 		into = earlier;
 	}
 	noteTransitionBlock(into, block);
+	(batch.updates ??= []).push(type === 'state' ? cell : null, block);
 	// A transition reports its cause when its work renders (scheduleTransitionBatch).
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		(into.profile ??= []).push(cell, block, type, slot);
