@@ -1435,13 +1435,17 @@ interface SingleRootContent {
  */
 function renderSuspendedRoot(parentBlock: Block, state: CompSlot, block: Block): void {
 	const ops = usesFrontier(block, block.parentNode) ? ROOT_RENDER_TRANSACTION!.ops : null;
-	if (
-		ops === null &&
-		TRANSITION_ROOT_DRIVER &&
-		SLICE_ACTIVE &&
-		deferSingleRootSlot(parentBlock, block.parentNode, state, block)
-	)
-		return;
+	if (ops === null) {
+		// If this render is dropped, the Block has no content again.
+		journalRootProperty(block, 'startMarker', block.startMarker);
+		journalRootProperty(block, 'endMarker', block.endMarker);
+		if (
+			TRANSITION_ROOT_DRIVER &&
+			SLICE_ACTIVE &&
+			deferSingleRootSlot(parentBlock, block.parentNode, state, block)
+		)
+			return;
+	}
 	const root: SingleRootContent = { block, before: null };
 	if (ops === null) noteSingleRootPlace(root);
 	else ops.push(noteSingleRootPlace, root);
