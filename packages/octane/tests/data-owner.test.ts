@@ -4985,6 +4985,131 @@ describe('octane/data owner and replicas', () => {
 		await vi.waitFor(() => expect(two()).toHaveLength(1));
 	});
 
+	it.each(['before', 'after'])(
+		'shows what the server has in both tabs, although an earlier edit loses its answer %s a later one in the other tab is saved',
+		async (when) => {
+			const server = createServer();
+			const answer = Promise.withResolvers<never>();
+			const [first, second] = tabs(
+				(request, signal) =>
+					request.name === setDone.name ? answer.promise : server.transport(request, signal),
+				2,
+			);
+			const one = await observed(first!.read(todos, undefined));
+			const two = await observed(second!.read(todos, undefined));
+			const edit = first!.write(setDone, { id: 'a', done: true });
+			const lose = () => {
+				answer.reject(new TypeError('Failed to fetch'));
+				return expect(edit).rejects.toThrow();
+			};
+			await vi.waitFor(() => expect(done(two)).toBe(true));
+			if (when === 'before') await lose();
+			await second!.write(renameTodo, { id: 'a', title: 'Later' });
+			await vi.waitFor(() => expect(one()[0]!.title).toBe('Later'));
+			if (when === 'after') await lose();
+			for (const shown of [one, two])
+				await vi.waitFor(() => expect(shown()[0]).toMatchObject({ title: 'Later', done: false }));
+		},
+	);
+
+	it('keeps an edit that loses its answer if it was sent after one in another tab was saved', async () => {
+		const server = createServer();
+		const sent = Promise.withResolvers<void>();
+		const [first, second] = tabs(async (request, signal) => {
+			if (request.name === setDone.name) throw new TypeError('Failed to fetch');
+			if ((request.input as TodoItem)?.title === 'Mine') await sent.promise;
+			return server.transport(request, signal);
+		}, 2);
+		const one = await observed(first!.read(todos, undefined));
+		const two = await observed(second!.read(todos, undefined));
+		const renamed = first!.write(renameTodo, { id: 'a', title: 'Mine' });
+		// Waits for the first one, and so reaches the server after the other tab's.
+		const edit = first!.write(setDone, { id: 'a', done: true });
+		await vi.waitFor(() => expect(two()[0]!.title).toBe('Mine'));
+		await second!.write(renameTodo, { id: 'a', title: 'Theirs' });
+		sent.resolve();
+		await renamed;
+		await expect(edit).rejects.toThrow();
+		await vi.waitFor(() => expect(two()[0]).toMatchObject({ title: 'Mine', done: true }));
+		expect(one()[0]).toMatchObject({ title: 'Mine', done: true });
+	});
+
+	it("keeps my edit over another tab's earlier one that validates slowly here", async () => {
+		const server = createServer();
+		const answer = Promise.withResolvers<never>();
+		const mine = Promise.withResolvers<void>();
+		const owner = createDataOwner({
+			async transport(request, signal) {
+				if ((request.input as TodoItem)?.done) return answer.promise;
+				if (request.kind === 'write') await mine.promise;
+				return server.transport(request, signal);
+			},
+		});
+		const validating = Promise.withResolvers<void>();
+		const valid = Promise.withResolvers<void>();
+		const slowDone = {
+			...setDone,
+			input: {
+				'~standard': {
+					version: 1 as const,
+					vendor: 'test',
+					validate(value: unknown) {
+						if (!(value as TodoItem).done) return { value: value as TodoItem };
+						validating.resolve();
+						return valid.promise.then(() => ({ value: value as TodoItem }));
+					},
+				},
+			},
+		};
+		const slow = contracts.map((contract) => (contract === setDone ? slowDone : contract));
+		const [first, second] = [contracts, slow].map((contracts) => {
+			const { port1, port2 } = new MessageChannel();
+			owner.connect(port1);
+			const store = createReplica(port2, { contracts });
+			closers.push(() => {
+				void store.dispose();
+				port1.close();
+			});
+			return store;
+		});
+		const two = await observed(second!.read(todos, undefined));
+		const edit = first!.write(setDone, { id: 'a', done: true });
+		await validating.promise;
+		const saved = second!.write(slowDone, { id: 'a', done: false });
+		valid.resolve();
+		await landed();
+		expect(done(two)).toBe(false);
+		mine.resolve();
+		await saved;
+		answer.reject(new TypeError('Failed to fetch'));
+		await expect(edit).rejects.toThrow();
+		await landed();
+		expect(done(two)).toBe(false);
+	});
+
+	it('keeps an edit that is on its way when a later one in another tab is saved first', async () => {
+		const server = createServer();
+		const sent = Promise.withResolvers<void>();
+		const [first, second] = tabs(async (request, signal) => {
+			if (request.name === renameTodo.name) await sent.promise;
+			return server.transport(request, signal);
+		}, 2);
+		const handle = first!.read(todos, undefined);
+		const one = await observed(handle);
+		const two = await observed(second!.read(todos, undefined));
+		const renamed = first!.write(renameTodo, { id: 'a', title: 'Mine' });
+		await vi.waitFor(() => expect(two()[0]!.title).toBe('Mine'));
+		const shown = new Set<string | undefined>();
+		const stop = handle.subscribe(() => shown.add(handle.getSnapshot().value?.[0]!.title));
+		await second!.write(setDone, { id: 'a', done: true });
+		await vi.waitFor(() => expect(one()[0]).toMatchObject({ title: 'Mine', done: true }));
+		sent.resolve();
+		await renamed;
+		await vi.waitFor(() => expect(two()[0]).toMatchObject({ title: 'Mine', done: true }));
+		stop();
+		expect([...shown]).toEqual(['Mine']);
+	});
+
 	it('shows a write from one tab in the other before its reply, and the same rollback when it is refused', async () => {
 		const server = createServer();
 		let release!: () => void;

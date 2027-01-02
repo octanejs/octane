@@ -132,6 +132,8 @@ export interface Journaled {
 	readonly name: string;
 	/** What the caller passed, which the write's schema validates again on recovery. */
 	readonly raw: unknown;
+	/** A later write to the record was confirmed, so the edit no longer shows. */
+	readonly passed?: true;
 }
 
 const MB = 1024 * 1024;
@@ -215,7 +217,10 @@ export interface Persistence {
 	 * replaced with `value`. That one is kept if it waits to be saved, as another tab may hold it.
 	 */
 	discard(key: string, revision?: string, value?: unknown): void;
-	/** Save a durable write; resolves once it is stored, or once storage has failed. */
+	/**
+	 * Save a durable write; resolves once it is stored, or once storage has failed.
+	 * One that `passed` only marks its entry, if that is still there.
+	 */
 	journal(write: Journaled): Promise<void>;
 	/** Remove a write from the journal once its outcome is known. */
 	unjournal(id: string): void;
@@ -821,9 +826,16 @@ export function createPersistence(
 				await ready;
 				if (cleared) return;
 				const name = await cipher.name(`write\n${write.id}`);
-				// Storage lists the journal by hashed name, so the entry carries its submission order.
-				const order = [hostDateNow(), ++submitted];
-				const value = await cipher.seal(devalue.stringify({ ...write, order }), name);
+				let entry: object;
+				if (write.passed) {
+					const held = await storage.get(journalPartition, name);
+					if (held === undefined) return;
+					entry = { ...devalue.parse(await cipher.open(held, name)), passed: true };
+				} else {
+					// Storage lists the journal by hashed name, so the entry carries its submission order.
+					entry = { ...write, order: [hostDateNow(), ++submitted] };
+				}
+				const value = await cipher.seal(devalue.stringify(entry), name);
 				const now = hostDateNow();
 				const meta = {
 					key: name,

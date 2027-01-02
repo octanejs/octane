@@ -1,5 +1,5 @@
 import * as devalue from 'devalue';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
 	createDataStore,
 	DataError,
@@ -16,6 +16,8 @@ import {
 	view,
 	write,
 	type DataReply,
+	type DataStore,
+	type PersistOptions,
 	type ReadHandle,
 	type Transport,
 	type Write,
@@ -1616,6 +1618,542 @@ describe('octane/data store', () => {
 		release();
 		await vi.waitFor(() => expect(page.getSnapshot().status).toBe('ready'));
 		expect(settingsLoads).toBe(1);
+	});
+
+	describe('a first load while this tab keeps writing', () => {
+		const addNumbered = write({
+			name: 'todos.addNumbered',
+			input: schema<{ title: string }>((value) => typeof value?.title === 'string'),
+			output: Todo.one,
+			creates: Todo,
+			draft: (input, id) => ({ id, title: input.title, done: false }),
+			serverId: (row) => row.id,
+		});
+
+		/** Three todos on a server that applies a write at once, and answers a read, as it was when asked, on `reply()`. */
+		function slowReads(persist?: PersistOptions) {
+			const clock = installTestClock();
+			const server = {
+				rows: ['a', 'b', 'c'].map((id) => ({ id, title: id, done: false })),
+				/** Set to answer writes with this instead of applying them. */
+				refusal: undefined as Promise<DataReply> | undefined,
+				/** Set to apply writes only once this resolves. */
+				queue: undefined as Promise<void> | undefined,
+			};
+			const loads: { reply(): Promise<void> }[] = [];
+			const store = createDataStore({
+				persist,
+				transport: async ({ kind, name, input, operationId }) => {
+					if (kind === 'write') await server.queue;
+					const { rows, refusal } = server;
+					if (kind === 'read') {
+						const { promise, resolve } = Promise.withResolvers<DataReply>();
+						const value =
+							name === firstTodo.name
+								? { todo: rows[0] }
+								: name === 'receipt'
+									? { applied: true }
+									: rows;
+						loads.push({
+							reply() {
+								resolve({ ok: true, value });
+								return clock.advance(0);
+							},
+						});
+						return promise;
+					}
+					if (refusal) return refusal;
+					const { id, ...fields } = input as TodoItem;
+					if (name === removeTodo.name) server.rows = rows.filter((row) => row.id !== id);
+					else if (name === addTodo.name)
+						server.rows = [...rows, { ...fields, id: operationId!, done: false }];
+					else if (name === addNumbered.name) {
+						const value = { ...fields, id: '7', done: false };
+						server.rows = [...rows, value];
+						return { ok: true, value };
+					} else
+						server.rows = rows.map((row) =>
+							row.id === (id ?? row.id) ? { ...row, ...fields } : row,
+						);
+					return Promise.resolve({ ok: true, value: server.rows.find((row) => row.id === id) });
+				},
+			});
+			onTestFinished(() => {
+				void store.dispose();
+				clock.uninstall();
+			});
+			/** Observe a read until writes have kept its first load starting over for two seconds. */
+			const overdue = async (handle: ReadHandle<unknown>) => {
+				handle.subscribe(() => {});
+				await clock.advance(0);
+				await store.write(renameTodo, { id: 'c', title: 'c1' });
+				await clock.advance(2000);
+				expect(loads).toHaveLength(2);
+			};
+			const todosAs = (kind: string): ReadHandle<TodoItem[]> =>
+				kind === 'view'
+					? store.read({ ...todoPages, fresh: Infinity }, { limit: 10 })
+					: store.read({ ...todos, fresh: Infinity });
+			return { clock, server, loads, store, overdue, todosAs };
+		}
+
+		const changes = {
+			'an edit whose reply has the record': (store: DataStore) =>
+				store.write(renameTodo, { id: 'a', title: 'a1' }),
+			'an edit whose reply has none': (store: DataStore) =>
+				store.write(setDone, { id: 'a', done: true }),
+			'a removal': (store: DataStore) => store.write(removeTodo, { id: 'b' }),
+			'a new record': (store: DataStore) => store.write(addTodo, { title: 'd' }),
+		};
+
+		it.each(
+			(Object.keys(changes) as (keyof typeof changes)[]).flatMap((change) => [
+				{ kind: 'list', change },
+				{ kind: 'view', change },
+			]),
+		)('shows a $kind with $change', async ({ kind, change }) => {
+			const { clock, server, loads, store, overdue, todosAs } = slowReads();
+			const list = todosAs(kind);
+			await overdue(list);
+			await changes[change](store);
+			expect(loads).toHaveLength(2);
+			await loads[1]!.reply();
+			expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+			await clock.advance(250);
+			expect(loads).toHaveLength(3);
+			await loads[2]!.reply();
+			expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			await clock.advance(5000);
+			expect(loads).toHaveLength(3);
+		});
+
+		const earlier = {
+			...changes,
+			'a new record that gets its ID from the server': (store: DataStore) =>
+				store.write(addNumbered, { title: 'd' }),
+		};
+
+		it.each(
+			(Object.keys(earlier) as (keyof typeof earlier)[]).flatMap((change) =>
+				['list', 'view'].flatMap((kind) => [
+					{ kind, change, when: 'during' },
+					{ kind, change, when: 'after' },
+				]),
+			),
+		)(
+			'shows a $kind with $change, sent before the load and confirmed $when it',
+			async ({ kind, change, when }) => {
+				const { clock, server, loads, store, overdue, todosAs } = slowReads();
+				const list = todosAs(kind);
+				const { promise, resolve } = Promise.withResolvers<void>();
+				server.queue = promise;
+				const written = earlier[change](store);
+				await clock.advance(0);
+				server.queue = undefined;
+				await overdue(list);
+				if (when === 'after') {
+					await store.write(renameTodo, { id: 'c', title: 'c2' });
+					await loads[1]!.reply();
+				}
+				expect(loads).toHaveLength(2);
+				resolve();
+				await written;
+				if (when === 'during') await loads[1]!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+				await clock.advance(250);
+				expect(loads).toHaveLength(3);
+				await loads[2]!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			},
+		);
+
+		it.each(['first load', 'reload'])(
+			'keeps a record off an open view that somebody else removes during the late %s of another read',
+			async (kind) => {
+				const { clock, server, loads, store, todosAs } = slowReads();
+				const open = todosAs('view');
+				open.subscribe(() => {});
+				await clock.advance(0);
+				await loads[0]!.reply();
+				if (kind === 'first load') {
+					todosAs('list').subscribe(() => {});
+					await clock.advance(0);
+					await store.write(renameTodo, { id: 'c', title: 'c1' });
+					await clock.advance(2000);
+				} else {
+					const other = store.read({ ...todoPages, fresh: Infinity }, { limit: 9 });
+					other.subscribe(() => {});
+					await clock.advance(0);
+					await loads[1]!.reply();
+					void other.refresh();
+					await clock.advance(0);
+					for (const load of [2, 3]) {
+						const value = { id: 'c', title: `c${load}`, done: false };
+						server.rows = [...server.rows.slice(0, 2), value];
+						receive(store, [{ put: Todo, value }]);
+						await loads[load]!.reply();
+						if (load === 2) await clock.advance(2000);
+					}
+					expect(other.getSnapshot().stale).toBe(true);
+				}
+				await store.write(addNumbered, { title: 'd' });
+				expect(open.getSnapshot().value).toEqual(server.rows);
+				server.rows = server.rows.slice(0, 3);
+				receive(store, [{ remove: Todo, id: '7' }]);
+				expect(open.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			},
+		);
+
+		it.each(['list', 'view'])(
+			'shows the last of two edits in an early %s, although the first has no answer',
+			async (kind) => {
+				const { server, loads, store, overdue, todosAs } = slowReads();
+				const list = todosAs(kind);
+				await overdue(list);
+				server.refusal = Promise.reject(new TypeError('Failed to fetch'));
+				await expect(store.write(renameTodo, { id: 'a', title: 'a1' })).rejects.toThrow();
+				server.refusal = undefined;
+				await store.write(renameTodo, { id: 'a', title: 'a2' });
+				expect(loads).toHaveLength(2);
+				await loads[1]!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+			},
+		);
+
+		it.each(['list', 'view'])(
+			'shows what the server has in an open %s after a later edit, although an earlier one has no answer',
+			async (kind) => {
+				const { clock, server, loads, store, todosAs } = slowReads();
+				const list = todosAs(kind);
+				list.subscribe(() => {});
+				await clock.advance(0);
+				await loads[0]!.reply();
+				server.refusal = Promise.reject(new TypeError('Failed to fetch'));
+				const lost = await store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				server.refusal = undefined;
+				expect(list.getSnapshot().value![0]).toEqual({ id: 'a', title: 'a', done: true });
+				await store.write(renameTodo, { id: 'a', title: 'a2' });
+				if (kind === 'list') await loads[1]!.reply();
+				expect(server.rows[0]).toEqual({ id: 'a', title: 'a2', done: false });
+				expect(list.getSnapshot().value).toEqual(server.rows);
+
+				store.settle(lost.operationId, true, { id: 'a', title: 'a', done: true });
+				expect(list.getSnapshot().value).toEqual(server.rows);
+				await clock.advance(250);
+				await loads.at(-1)!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			},
+		);
+
+		it.each(['list', 'view'])(
+			'shows the last of three quick edits in an early %s while the second one is on its way',
+			async (kind) => {
+				const { clock, server, loads, store, overdue, todosAs } = slowReads();
+				const list = todosAs(kind);
+				await overdue(list);
+				const [first, second] = [0, 1].map(() => Promise.withResolvers<void>());
+				server.queue = first!.promise;
+				const edits = ['first', 'second', 'third'].map((title) =>
+					store.write(renameTodo, { id: 'a', title }),
+				);
+				await clock.advance(0);
+				server.queue = second!.promise;
+				first!.resolve();
+				await edits[0];
+				await clock.advance(0);
+				await loads[1]!.reply();
+				const title = () => list.getSnapshot().value!.find(({ id }) => id === 'a')!.title;
+				expect(title()).toBe('third');
+				second!.resolve();
+				await Promise.all(edits);
+				expect(title()).toBe('third');
+			},
+		);
+
+		const durable = (storage: PersistOptions['storage']): PersistOptions => ({
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			journal: {
+				writes: [addTodo, renameTodo],
+				receipt: read({
+					name: 'receipt',
+					input: schema<{ operationId: string }>((value) => !!value),
+					output: schema<{ applied: boolean }>((value) => !!value),
+				}),
+			},
+		});
+
+		it('lists two new records as they were made, although the first is saved before it is sent', async () => {
+			const { loads, store, overdue, todosAs } = slowReads(durable(memoryStorage()));
+			const list = todosAs('list');
+			list.subscribe(() => {});
+			// The store reads its journal before it loads anything.
+			await vi.waitFor(() => expect(loads).toHaveLength(1));
+			await overdue(list);
+			await Promise.all([
+				store.write(addTodo, { title: 'first' }),
+				store.write(addNumbered, { title: 'second' }),
+			]);
+			expect(loads).toHaveLength(2);
+			await loads[1]!.reply();
+			const titles = list.getSnapshot().value!.map(({ title }) => title);
+			expect(titles).toEqual(['a', 'b', 'c1', 'first', 'second']);
+		});
+
+		it('shows the last of two edits from before a restart, although its receipt comes first', async () => {
+			const storage = memoryStorage();
+			let saved = 0;
+			const persist = durable({
+				...storage,
+				async commit(...changes) {
+					await storage.commit(...changes);
+					saved++;
+				},
+			});
+			const before = createDataStore({ transport: () => new Promise(() => {}), persist });
+			onTestFinished(() => void before.dispose());
+			for (const title of ['first', 'last'])
+				before.write(renameTodo, { id: 'a', title }).catch(() => {});
+			await vi.waitFor(() => expect(saved).toBe(2));
+
+			const { clock, loads, store, todosAs } = slowReads(persist);
+			await vi.waitFor(() => expect(loads).toHaveLength(2));
+			const [first, last] = loads;
+			const list = todosAs('list');
+			list.subscribe(() => {});
+			await vi.waitFor(() => expect(loads).toHaveLength(3));
+			await store.write(addNumbered, { title: 'd' });
+			await clock.advance(2000);
+			expect(loads).toHaveLength(4);
+			await last!.reply();
+			await first!.reply();
+			expect(loads).toHaveLength(4);
+			await loads[3]!.reply();
+			const titles = list.getSnapshot().value!.map(({ title }) => title);
+			expect(titles).toEqual(['last', 'b', 'c', 'd']);
+		});
+
+		it('shows the last of two edits after a restart, although the first has no answer', async () => {
+			const persist = durable(memoryStorage());
+			const saved = { ...todos, fresh: Infinity, persist: true };
+			const start = (transport: Parameters<typeof createDataStore>[0]['transport']) => {
+				const store = createDataStore({ persist, transport });
+				onTestFinished(() => void store.dispose());
+				const list = store.read(saved);
+				list.subscribe(() => {});
+				return { store, list };
+			};
+			let row = { id: 'a', title: 'a', done: false };
+			const before = start(async ({ kind, input }) => {
+				if (kind === 'read') return { ok: true, value: [row] };
+				if ((input as TodoItem).title === 'first') throw new TypeError('Failed to fetch');
+				row = { ...row, ...(input as TodoItem) };
+				return { ok: true, value: row };
+			});
+			await vi.waitFor(() => expect(before.list.getSnapshot().value).toEqual([row]));
+			const edit = (title: string) => before.store.write(renameTodo, { id: 'a', title });
+			await expect(edit('first')).rejects.toThrow();
+			await edit('last');
+			await vi.waitFor(() => expect(before.list.getSnapshot().stale).toBe(false));
+			await before.store.dispose();
+
+			const asked: string[] = [];
+			const after = start(({ name }) => {
+				asked.push(name);
+				return new Promise(() => {});
+			});
+			await vi.waitFor(() => expect(asked).toContain('receipt'));
+			await vi.waitFor(() => expect(after.list.getSnapshot().value).toEqual([row]));
+			expect(row.title).toBe('last');
+		});
+
+		it('keeps the last of three edits after a restart, although the receipt of the first comes first', async () => {
+			const persist = durable(memoryStorage());
+			const start = (transport: Parameters<typeof createDataStore>[0]['transport']) => {
+				const store = createDataStore({ persist, transport });
+				onTestFinished(() => void store.dispose());
+				const list = store.read({ ...todos, fresh: Infinity, persist: true });
+				list.subscribe(() => {});
+				return { store, title: () => list.getSnapshot().value?.[0]!.title };
+			};
+			let row = { id: 'a', title: 'a', done: false };
+			const answer = Promise.withResolvers<void>();
+			const sent: string[] = [];
+			const before = start(async ({ kind, input }) => {
+				if (kind === 'read') return { ok: true, value: [row] };
+				const { title } = input as TodoItem;
+				sent.push(title);
+				if (title === 'first') throw new TypeError('Failed to fetch');
+				if (title === 'third') return new Promise(() => {});
+				await answer.promise;
+				row = { ...row, title };
+				return { ok: true, value: row };
+			});
+			await vi.waitFor(() => expect(before.title()).toBe('a'));
+			const edit = (title: string) => before.store.write(renameTodo, { id: 'a', title });
+			const { operationId } = await edit('first').catch((error) => error);
+			const second = edit('second');
+			edit('third').catch(() => {});
+			answer.resolve();
+			await second;
+			await vi.waitFor(() => expect(sent).toContain('third'));
+			await before.store.dispose();
+
+			const asked: string[] = [];
+			const receipt = Promise.withResolvers<DataReply>();
+			const after = start(async ({ kind, name, input }) => {
+				asked.push(name);
+				if (kind === 'read' && name === todos.name) return { ok: true, value: [row] };
+				return (input as { operationId: string }).operationId === operationId
+					? receipt.promise
+					: new Promise(() => {});
+			});
+			await vi.waitFor(() => expect(asked).toContain('receipt'));
+			await vi.waitFor(() => expect(after.title()).toBe('third'));
+			asked.length = 0;
+			receipt.resolve({ ok: true, value: { applied: true } });
+			// The receipt makes the list load again.
+			await vi.waitFor(() => expect(asked).toContain(todos.name));
+			expect(after.title()).toBe('third');
+		});
+
+		it('shows a record that I removed and added again after a restart, although the removal still had no answer', async () => {
+			const restore = write({
+				name: 'todos.restore',
+				input: Todo.one,
+				output: Todo.one,
+				creates: Todo,
+				draft: (input) => input,
+				serverId: (row) => row.id,
+			});
+			const { journal, ...options } = durable(memoryStorage());
+			const persist = { ...options, journal: { ...journal!, writes: [removeTodo] } };
+			const row = { id: 'a', title: 'a', done: false };
+			const sent: string[] = [];
+			const start = (answered: string[]) => {
+				const store = createDataStore({
+					persist,
+					transport: ({ name }) => {
+						sent.push(name);
+						return answered.includes(name)
+							? Promise.resolve({ ok: true, value: name === restore.name ? row : [row] })
+							: new Promise(() => {});
+					},
+				});
+				onTestFinished(() => void store.dispose());
+				const list = store.read({ ...todos, fresh: Infinity, persist: true });
+				list.subscribe(() => {});
+				return { store, value: () => list.getSnapshot().value };
+			};
+			const before = start([todos.name, restore.name]);
+			await vi.waitFor(() => expect(before.value()).toEqual([row]));
+			before.store.write(removeTodo, { id: 'a' }).catch(() => {});
+			expect(before.value()).toEqual([]);
+			await vi.waitFor(() => expect(sent).toContain(removeTodo.name));
+			await before.store.write(restore, row);
+			await before.store.dispose();
+
+			const after = start([]);
+			await vi.waitFor(() => expect(after.value()).toEqual([row]));
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(after.value()).toEqual([row]);
+		});
+
+		it('keeps a record that no longer matches off a view once no other view holds it', async () => {
+			const { clock, server, loads, store, todosAs } = slowReads();
+			const all = store.read({ ...todoPages, fresh: Infinity, keep: 100 }, { limit: 10 });
+			const close = all.subscribe(() => {});
+			const unfinished = store.read(
+				view({
+					name: 'todos.unfinished',
+					of: Todo,
+					where: ({ done }) => !done,
+					order: [['title', 'asc']],
+					limit: 10,
+					fresh: Infinity,
+				}),
+			);
+			unfinished.subscribe(() => {});
+			await clock.advance(0);
+			await loads[0]!.reply();
+			await loads[1]!.reply();
+			todosAs('list').subscribe(() => {});
+			await clock.advance(0);
+			await store.write(renameTodo, { id: 'c', title: 'c1' });
+			await clock.advance(2000);
+			await store.write(addNumbered, { title: 'd' });
+			expect(unfinished.getSnapshot().value).toEqual(server.rows);
+
+			receive(store, [{ put: Todo, value: { id: '7', title: 'd', done: true } }]);
+			expect(unfinished.getSnapshot().value).toHaveLength(3);
+			close();
+			await clock.advance(100);
+			receive(store, [{ put: Todo, value: { id: 'a', title: 'a1', done: false } }]);
+			expect(unfinished.getSnapshot().value!.map(({ title }) => title)).toEqual(['a1', 'b', 'c1']);
+		});
+
+		it.each(['list', 'view'])(
+			'shows the old rows of a %s for one load after a write that only names tags',
+			async (kind) => {
+				const { clock, server, loads, store, overdue, todosAs } = slowReads();
+				const list = todosAs(kind);
+				await overdue(list);
+				const { rows } = server;
+				await store.write(setAllDone, { done: true });
+				expect(loads).toHaveLength(2);
+				await loads[1]!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: rows, stale: true });
+				await clock.advance(250);
+				expect(loads).toHaveLength(3);
+				await loads[2]!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			},
+		);
+
+		it.each(['list', 'view'])(
+			'puts a record back into a %s when its removal is refused',
+			async (kind) => {
+				const { server, loads, store, overdue, todosAs } = slowReads();
+				const list = todosAs(kind);
+				await overdue(list);
+				await store.write(setDone, { id: 'a', done: true });
+				const { promise, resolve } = Promise.withResolvers<DataReply>();
+				server.refusal = promise;
+				const removal = store.write(removeTodo, { id: 'b' });
+				await loads[1]!.reply();
+				expect(list.getSnapshot().value!.map(({ id }) => id)).toEqual(['a', 'c']);
+				resolve({ ok: false, code: 'forbidden' });
+				await expect(removal).rejects.toThrow();
+				expect(list.getSnapshot().value).toEqual(server.rows);
+			},
+		);
+
+		it('loads once more instead of showing a removed record that a read selects alone', async () => {
+			const { server, loads, store, overdue } = slowReads();
+			const first = store.read({ ...firstTodo, fresh: Infinity });
+			await overdue(first);
+			await store.write(removeTodo, { id: 'a' });
+			expect(loads).toHaveLength(2);
+			await loads[1]!.reply();
+			expect(first.getSnapshot().status).toBe('pending');
+			expect(loads).toHaveLength(3);
+			await loads[2]!.reply();
+			expect(first.getSnapshot()).toMatchObject({ value: { todo: server.rows[0] }, stale: false });
+		});
+
+		it('starts over 20 times at most', async () => {
+			const { clock, server, loads, store, todosAs } = slowReads();
+			const list = todosAs('list');
+			list.subscribe(() => {});
+			await clock.advance(0);
+			for (let i = 0; i < 30; i++) await store.write(addTodo, { title: `d${i}` });
+			expect(loads).toHaveLength(21);
+			await loads[20]!.reply();
+			expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+			await clock.advance(250);
+			expect(loads).toHaveLength(22);
+		});
 	});
 
 	it("sends the caller's input, so a schema that transforms it validates on the server too", async () => {

@@ -1374,6 +1374,8 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			ownPending: boolean,
 			details: Record<string, Promise<string> | undefined>,
 			restError?: Error,
+			lateError?: Error,
+			area?: () => Promise<string>[],
 		) {
 			const api = { fail() {}, remove() {}, before(_: number) {}, after(_: number) {} };
 			const onCommit = vi.fn();
@@ -1386,8 +1388,10 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 					api,
 					error,
 					restError,
+					lateError,
 					ownPending,
 					details,
+					area,
 					onCommit,
 				}),
 			);
@@ -1533,6 +1537,249 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 				}
 			},
 		);
+
+		// The root waits for the @catch, so the page shows what was there until then.
+		it.each(
+			(['update', 'flushSync', 'transition'] as const).flatMap((by) => [
+				{ by, change: 'remove', until: 'removed' } as const,
+				{ by, change: 'fail', until: 'render-boom at once' } as const,
+			]),
+		)(
+			'shows the message of a cleanup once its data is there (by $by, $change)',
+			async ({ by, change, until }) => {
+				const details = Promise.withResolvers<string>();
+				const page = await mountBetweenSections(false, { 'cleanup-boom': details.promise });
+				try {
+					await act(() =>
+						runs[by](() => {
+							page.api.before(1);
+							page.api[change]();
+							page.api.after(1);
+						}),
+					);
+					expect(page.between()).toBe(until);
+					await act(() => details.resolve('details'));
+					expect(page.between()).toBe('cleanup-boom details');
+					await page.expectBothSections();
+					expect(page.between()).toBe('cleanup-boom details');
+					const reported = page.onCaughtError.mock.calls.map(([caught]) => caught.message);
+					expect(reported).toEqual(
+						change === 'fail' ? ['render-boom', 'cleanup-boom'] : ['cleanup-boom'],
+					);
+					expect(page.onUncaughtError).not.toHaveBeenCalled();
+				} finally {
+					page.root.unmount();
+				}
+			},
+		);
+
+		it.each(['first', 'second'])(
+			'shows the message of the last cleanup if the data of the %s one is there first',
+			async (order) => {
+				const first = Promise.withResolvers<string>();
+				const second = Promise.withResolvers<string>();
+				const page = await mountBetweenSections(
+					false,
+					{ 'cleanup-boom': first.promise, 'late-boom': second.promise },
+					undefined,
+					new Error('late-boom'),
+				);
+				try {
+					await act(() => page.api.remove());
+					expect(page.between()).toBe('removed');
+					const data = order === 'first' ? [first, second] : [second, first];
+					await act(() => data[0].resolve('details'));
+					await act(() => data[1].resolve('details'));
+					expect(page.between()).toBe('late-boom details');
+				} finally {
+					page.root.unmount();
+				}
+			},
+		);
+
+		it('shows the message of a cleanup if its data comes in two steps', async () => {
+			const first = Promise.withResolvers<string>();
+			const second = Promise.withResolvers<string>();
+			const page = await mountBetweenSections(false, {
+				'cleanup-boom': first.promise,
+				first: second.promise,
+			});
+			try {
+				await act(() => page.api.remove());
+				await act(() => first.resolve('first'));
+				expect(page.between()).toBe('removed');
+				await act(() => second.resolve('second'));
+				expect(page.between()).toBe('cleanup-boom first second');
+			} finally {
+				page.root.unmount();
+			}
+		});
+
+		it.each([
+			['waits for a new request in use()', 2],
+			['throws the promise of a new request', 11],
+		])('gives up if the @catch %s in every render', async (way, most) => {
+			const requests: PromiseWithResolvers<string>[] = [];
+			const page = await mountBetweenSections(false, {
+				get 'cleanup-boom'() {
+					const { promise } = (requests[requests.length] = Promise.withResolvers<string>());
+					if (way.startsWith('throws')) throw promise;
+					return promise;
+				},
+			});
+			try {
+				await act(() => {
+					page.api.before(1);
+					page.api.remove();
+					page.api.after(1);
+				});
+				let answered = 0;
+				while (answered < requests.length && answered < 100) {
+					const { resolve } = requests[answered++];
+					await act(() => resolve('details'));
+				}
+				expect(answered).toBe(most);
+				expect(page.between()).toBe('removed');
+				await page.expectBothSections();
+				expect(page.onCaughtError).toHaveBeenCalledTimes(1);
+			} finally {
+				page.root.unmount();
+			}
+		});
+
+		// A thrown promise doesn't tell whether the @catch gets any further.
+		it.each([
+			[10, 'cleanup-boom at once'],
+			[11, 'removed'],
+		])(
+			'waits for ten promises that the @catch throws in a row, not more (%i)',
+			async (count, shown) => {
+				const requests = Array.from({ length: count }, () => Promise.withResolvers<void>());
+				let answered = 0;
+				const page = await mountBetweenSections(false, {
+					get 'cleanup-boom'() {
+						if (answered < count) throw requests[answered].promise;
+						return undefined;
+					},
+				});
+				try {
+					await act(() => page.api.remove());
+					for (const { resolve } of requests) {
+						expect(page.between()).toBe('removed');
+						answered++;
+						await act(() => resolve());
+					}
+					expect(page.between()).toBe(shown);
+				} finally {
+					page.root.unmount();
+				}
+			},
+		);
+
+		it('waits for the next promise of a @catch in which another area loads', async () => {
+			const requests = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const ofArea = Promise.withResolvers<string>();
+			let answered = 0;
+			const page = await mountBetweenSections(
+				false,
+				{
+					get 'cleanup-boom'() {
+						if (answered < 2) throw requests[answered].promise;
+						return undefined;
+					},
+				},
+				undefined,
+				undefined,
+				() => [ofArea.promise],
+			);
+			try {
+				await act(() => page.api.remove());
+				for (const { resolve } of requests) {
+					expect(page.between()).toBe('removed');
+					answered++;
+					await act(() => resolve());
+				}
+				expect(page.between()).toBe('loadingcleanup-boom at once');
+				await act(() => ofArea.resolve('area'));
+				expect(page.between()).toBe('areacleanup-boom at once');
+			} finally {
+				page.root.unmount();
+			}
+		});
+
+		it('waits for the next step of a @catch in which another area needs less than before', async () => {
+			const first = Promise.withResolvers<string>();
+			const second = Promise.withResolvers<string>();
+			const ofArea = Promise.withResolvers<string>();
+			const ready = ['a', 'b', 'c'].map((value) =>
+				Object.assign(Promise.resolve(value), { status: 'fulfilled', value }),
+			);
+			let steps = 0;
+			const page = await mountBetweenSections(
+				false,
+				{ 'cleanup-boom': first.promise, first: second.promise },
+				undefined,
+				undefined,
+				() => (steps === 0 ? [...ready, ofArea.promise] : [ofArea.promise]),
+			);
+			try {
+				await act(() => page.api.remove());
+				steps++;
+				await act(() => first.resolve('first'));
+				expect(page.between()).toBe('removed');
+				await act(() => second.resolve('second'));
+				expect(page.between()).toBe('loadingcleanup-boom first second');
+			} finally {
+				page.root.unmount();
+			}
+		});
+
+		it('shows no message of a cleanup after a reset', async () => {
+			const details = Promise.withResolvers<string>();
+			const page = await mountBetweenSections(false, { 'cleanup-boom': details.promise });
+			try {
+				await act(() => page.api.remove());
+				await act(() => page.api.reset!());
+				await act(() => details.resolve('details'));
+				expect(page.between()).toBe('removed');
+				expect(page.onCaughtError).toHaveBeenCalledTimes(1);
+			} finally {
+				page.root.unmount();
+			}
+		});
+
+		// The cleanup fails as the update commits, so after both calls.
+		it.each([
+			['before', ['reset', 'remove']],
+			['after', ['remove', 'reset']],
+		] as const)(
+			'shows it if the reset comes %s the change in the same update',
+			async (_, calls) => {
+				const details = Promise.withResolvers<string>();
+				const page = await mountBetweenSections(false, { 'cleanup-boom': details.promise });
+				try {
+					await act(() => page.api.fail());
+					expect(page.between()).toBe('render-boom at once');
+					await act(() => page.api.reset!());
+					await act(() => calls.forEach((call) => page.api[call]!()));
+					expect(page.between()).toBe('removed');
+					await act(() => details.resolve('details'));
+					expect(page.between()).toBe('cleanup-boom details');
+				} finally {
+					page.root.unmount();
+				}
+			},
+		);
+
+		it('shows no message of a cleanup after the root has left', async () => {
+			const details = Promise.withResolvers<string>();
+			const page = await mountBetweenSections(false, { 'cleanup-boom': details.promise });
+			await act(() => page.api.remove());
+			page.root.unmount();
+			await act(() => details.resolve('details'));
+			expect(container.textContent).toBe('');
+			expect(page.onCaughtError).toHaveBeenCalledTimes(1);
+		});
 	});
 
 	it.each(['passive', 'layout', 'ref'] as const)(

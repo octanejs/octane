@@ -118,8 +118,8 @@ Neither renderer's `use` accepts a read handle.
   running in this tab or another tab cannot satisfy it. If a later refresh
   replaces the load, both calls wait for the replacement. A saved value can
   appear in the meantime. Check the snapshot for errors after the promise resolves.
-  If a feed keeps changing the read, the value can still be stale then, also
-  after a `prefetch()`.
+  If a feed keeps changing the read, or writes do during its first load, the
+  value can still be stale then, also after a `prefetch()`.
   Journal receipts are the exception. Tabs share one outcome for each write
   so they all settle it the same way.
 - `handle.subscribe(notify, { fetch: false })` observes the same entry while
@@ -146,9 +146,10 @@ Neither renderer's `use` accepts a read handle.
   The confirmed value stays available.
 - A write is sent once. A transport rejection after dispatch leaves it
   uncertain (`DataUncertainError`), with its edit shown, until
-  `settle(operationId, confirmed, value?)` names the outcome. A write known
-  never to have left the tab is rolled back instead, and rejects as a
-  `DataError`.
+  `settle(operationId, confirmed, value?)` names the outcome. Once a later
+  write to the same record is confirmed, the edit no longer shows, since the
+  server's record then counts. A write known never to have left the tab is
+  rolled back instead, and rejects as a `DataError`.
 - Only a reply for an entry's current attempt, in a store that has not been
   retired, changes confirmed state.
 - Writes to a record whose create is unconfirmed wait for it. They are refused
@@ -767,7 +768,9 @@ active. A refresh then could miss an edit made before the source subscribes.
 - Only confirmed values are saved. Values saved under another output schema
   shape or `version` are discarded unread; values that fail validation on
   restore are discarded.
-- Reads and views normally restore first and fetch only if needed. Set
+- Reads and views normally restore first and fetch only if needed. If a change
+  makes the read out of date before storage answers, it fetches at once. The
+  saved value then shows, as stale, only if that request fails. Set
   `restore: 'concurrent'` on a read or view when it must start one live
   request immediately, even if storage is slow. A valid cached value can show
   while that request runs, but a late restore cannot replace its accepted live

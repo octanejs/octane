@@ -233,6 +233,7 @@ import {
 	MUST_USE_PROPERTY_PROPS,
 	POSITIVE_NUMERIC_ATTR_PROPS,
 	SVG_ONLY_TAGS,
+	SVG_BREAKOUT_TAGS,
 	HTML_ONLY_TAGS,
 	MATHML_ONLY_TAGS,
 	ATTRIBUTE_ALIASES,
@@ -2714,6 +2715,36 @@ function nsFlag(ns) {
 function elementTagName(node) {
 	if (!node || node.type !== 'Element') return null;
 	return node.id?.name || node.openingElement?.name?.name || null;
+}
+
+/** A `<font>` ends an svg only if the template has its `color`, `face` or `size`. */
+function bakesFontStyle(node) {
+	for (const attr of node.attributes || node.openingElement?.attributes || []) {
+		// What comes after a spread is set at runtime.
+		if (attr.type === 'SpreadAttribute' || attr.type === 'JSXSpreadAttribute') return false;
+		const name = String(jsxAttrRawName(attr));
+		const value =
+			attr.value?.type === 'JSXExpressionContainer' ? attr.value.expression : attr.value;
+		if (
+			/^(?:color|face|size)$/i.test(name) &&
+			value?.type === 'Literal' &&
+			bakeStaticAttr(name, value.value, 'font') !== ''
+		)
+			return true;
+	}
+	return false;
+}
+
+/** Whether the parser of an svg template would leave the svg at `node` or within it. */
+function leavesSvg(node, ctx) {
+	const tag = elementTagName(node) ?? jsxTagName(node);
+	if (SVG_BREAKOUT_TAGS.has(tag) || (tag === 'font' && bakesFontStyle(node))) return true;
+	if (tag === 'foreignObject' || tag === 'desc' || tag === 'title') return false;
+	// A component's children have templates of their own, those of a <Fragment> don't.
+	return (
+		(!isComponentTag(node) || isFragmentLongForm(node, ctx)) &&
+		!!node.children?.some((child) => !isParserRepairedHost(child) && leavesSvg(child, ctx))
+	);
 }
 
 function isNonHtmlRootTag(node) {
@@ -27176,10 +27207,16 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 				)
 			: node.children || [];
 	const nodeTag = jsxTagName(node) || elementTagName(node);
-	const childNs =
-		typeof nodeTag === 'string' && !isComponentTag(node)
+	// Only an ordinary component knows where its children go.
+	const childNs = !isComponentTag(node)
+		? typeof nodeTag === 'string'
 			? nsForChildren(nodeTag, parentNs)
-			: parentNs;
+			: parentNs
+		: isActivityLongForm(node, ctx) || isFragmentLongForm(node, ctx)
+			? parentNs
+			: 'opaque';
+	// MathML text, such as <mtext>, holds HTML too. The runtime looks at the parent.
+	const bodyNs = childNs === 'mathml' ? 'opaque' : childNs;
 	for (const child of fragChildren) {
 		const t = child && child.type;
 		if (t === 'JSXText' || (t === 'Text' && !child.expression)) {
@@ -27227,7 +27264,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 			if (descriptor && !isComponentTag(child)) {
 				newChildren.push(extractFragment(child, ctx, holeProps, childNs, true));
 			} else if (!descriptor && ctx._foldCtx && isDirectActivityLongForm(child, ctx)) {
-				newChildren.push(foldActivity(child, ctx, holeProps));
+				newChildren.push(foldActivity(child, ctx, holeProps, bodyNs));
 			} else if (!descriptor && isLongFormTemplateSentinel(child, childNs, true, ctx)) {
 				newChildren.push(extractFragment(child, ctx, holeProps, childNs));
 			} else if (
@@ -27360,7 +27397,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 							},
 						)
 					: child;
-			const ic = makeIfCall(ifNode, ctx, fc.compInlinedSubs, fc.parentNs, fc.cssHash);
+			const ic = makeIfCall(ifNode, ctx, fc.compInlinedSubs, bodyNs, fc.cssHash);
 			// Claim the clause keyword for the arm's own DEFINITION before the
 			// rewrite below renames it to a `props.hN` read: the renderer-side
 			// read is a member expression whose tokens (`props`, `hN`) name
@@ -27446,7 +27483,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 							},
 						)
 					: child;
-			const rec = makeForCall(forNode, ctx, fc.compInlinedSubs, fc.parentNs, fc.cssHash);
+			const rec = makeForCall(forNode, ctx, fc.compInlinedSubs, bodyNs, fc.cssHash);
 			// See the `@else` claim above — the same rewrite happens here.
 			registerClauseOrigin(ctx, forNode.emptyKeyword, [rec.emptyHelper]);
 			if (rec.inlineKey !== null && (rec.preparedKey || rec.keyCapturesParent)) {
@@ -27567,7 +27604,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 				t === 'JSXSwitchExpression'
 					? inheritOriginLoc(b.switch(child.discriminant, child.cases || []), child)
 					: child;
-			const rec = makeSwitchCall(swNode, ctx, fc.compInlinedSubs, fc.parentNs, fc.cssHash);
+			const rec = makeSwitchCall(swNode, ctx, fc.compInlinedSubs, bodyNs, fc.cssHash);
 			const discHole = `h${holeProps.length}`;
 			holeProps.push(objectProp(discHole, rewriteJsxValues(rec.discNode, ctx)));
 			rec.discExpr = memberProps(discHole, rec.discNode);
@@ -27623,7 +27660,7 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 							},
 						)
 					: child;
-			const rec = makeTryCall(tryNode, ctx, fc.compInlinedSubs, fc.parentNs, fc.cssHash);
+			const rec = makeTryCall(tryNode, ctx, fc.compInlinedSubs, bodyNs, fc.cssHash);
 			// See the `@else` claim above — the same rewrite happens here.
 			registerClauseOrigin(ctx, tryNode.handlerKeyword, [rec.catchHelper]);
 			registerClauseOrigin(ctx, tryNode.pendingKeyword, [rec.pendingHelper]);
@@ -27700,13 +27737,13 @@ function extractFragmentComponent(node, ctx, holeProps, parentNs = 'html') {
 // FOLD a mode-only `<Activity>` like an `@if` (see extractFragment): its body is
 // compiled component-side, so it closes over setup locals, and the mode, body
 // helper, and env tuple thread into the renderer as `props.hN` holes.
-function foldActivity(node, ctx, holeProps) {
+function foldActivity(node, ctx, holeProps, parentNs) {
 	const fc = ctx._foldCtx;
 	const ac = makeActivityCall(
 		activityStatement(node),
 		ctx,
 		fc.compInlinedSubs,
-		fc.parentNs,
+		parentNs,
 		fc.cssHash,
 	);
 	if (ac.modeExpr.type !== 'Literal') {
@@ -27729,7 +27766,7 @@ function foldActivity(node, ctx, holeProps) {
 function extractFragmentRoot(node, ctx, holeProps, parentNs = 'html') {
 	if (ctx._foldCtx && isDirectActivityLongForm(node, ctx)) {
 		// The renderer's root is a fragment around the folded boundary.
-		return inheritOriginLoc(b.jsx_fragment([foldActivity(node, ctx, holeProps)]), node);
+		return inheritOriginLoc(b.jsx_fragment([foldActivity(node, ctx, holeProps, parentNs)]), node);
 	}
 	if (VALUE_DIRECTIVE_ARM_TYPES.has(node.type) || node.type === 'JSXCodeBlock') {
 		// extractFragment folds directives and blocks only as children.
@@ -27770,7 +27807,6 @@ function lowerHostFragment(
 			? {
 					compInlinedSubs,
 					directiveCalls,
-					parentNs,
 					cssHash,
 					templateComponentChildren,
 					// Direct return holes run in their owning component's current render
@@ -30668,6 +30704,11 @@ function requiresImperativeHostTree(root, ctx) {
 	);
 }
 
+// The same for either mode: these elements never get into the template around them.
+function isParserRepairedHost(node) {
+	return node._octaneImperativeHost === true || alwaysImperativeHost(node);
+}
+
 // Hosts that both compile modes build imperatively. The server writes a
 // parser-repaired tree as a string, so repair cannot move its bindings there;
 // normalizeChildren frames it in the hole range the client hydrates instead.
@@ -30775,7 +30816,12 @@ function rewriteImperativeHeadElements(node, ctx, namespace = 'html', inNoscript
 // drop the key, and the descriptor's keyed slot remounts them when it changes.
 function isDescriptorBuiltElement(node, inSvg, ctx) {
 	if (isComponentTag(node)) return isFragmentLongForm(node, ctx) && hasJsxAttribute(node, 'key');
-	return hasJsxAttribute(node, 'key') || (!inSvg && requiresImperativeHostTree(node, ctx));
+	return (
+		hasJsxAttribute(node, 'key') ||
+		// A marked host in an svg is in a row that the parser may read as HTML.
+		(requiresImperativeHostTree(node, ctx) &&
+			(!inSvg || node._octaneImperativeHost === true || leavesSvg(node, ctx)))
+	);
 }
 
 // Output-shape analysis needs the emitting Fragment binding proof, while other
@@ -31001,7 +31047,7 @@ function normalizeChildren(
 			// but frames it as that hole's range: the browser's repair then stays
 			// inside a range the client can adopt or discard, and later siblings
 			// keep their positions.
-			if (ctx?.mode === 'server' && allowImperative && !inSvg && n._octaneImperativeHost === true)
+			if (ctx?.mode === 'server' && allowImperative && n._octaneImperativeHost === true)
 				element.parserRepairRange = true;
 			// Preserve @tsrx/core's raw-text script discriminator without changing
 			// the normalized object shape of every ordinary element.
@@ -32659,6 +32705,9 @@ function planJsx(
 				: (parentNs === 'html' || parentNs === 'opaque') && fragImpliesSvg
 					? 'svg'
 					: parentNs;
+		// As HTML, an svg-only root such as <g> would show nothing.
+		if (tplNs === 'svg' && jsxNodes.some((n) => !isNonHtmlRootTag(n) && leavesSvg(n, ctx)))
+			tplNs = 'html';
 		if (tplNs === 'opaque') {
 			// Component-destination template whose root tags didn't imply SVG:
 			// resolve the namespace statically when every root pins the same one.
