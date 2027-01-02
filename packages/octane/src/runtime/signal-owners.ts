@@ -1589,10 +1589,7 @@ export function renderBlock(block: Block): void {
 		while (renderBlockInner(block, retries !== 0)) {
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 				__profileCount(ProfileCounter.RENDER_PHASE_REPLAY);
-			if (block.rare?.updateError) {
-				block.rare.updateError = false;
-				throw maximumUpdateDepthError(block);
-			}
+			if (block.rare?.updateError) throw maximumUpdateDepthError(block);
 			if (++retries > RENDER_PHASE_UPDATE_LIMIT) throw new Error(formatClientError(9));
 		}
 		if (ROOT_SUSPENSE && retryVisit !== null) pruneSignalRetryVisit(retryVisit, false);
