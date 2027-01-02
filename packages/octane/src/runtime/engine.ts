@@ -6301,9 +6301,10 @@ export function runTransition(
 	if (STORE_USED && store && actionBatch.storeWrite === undefined)
 		rootTransitionBatch(actionBatch).storeWrite = ownsActionBatch ? 'implicit' : 'explicit';
 	ACTIVE_TRANSITION_ACTION_BATCH = actionBatch;
+	const nested = hook !== undefined && hook.calls;
 	if (TRANSITION_HOOK_DRIVER && hook !== undefined) {
-		// One that an Action makes itself isn't a new attempt: its own error still shows.
-		if (parentActionBatch === null && (pendingActionBatch === null || !canInheritAsyncAction())) {
+		// One that the hook's own Action makes isn't a new attempt: its error still shows.
+		if (!nested && (hook.actions === 0 || !canInheritAsyncAction())) {
 			hook.starts++;
 			// It replaces an error that still waits to show.
 			if (hook.queue !== null) TRANSITION_HOOK_DRIVER.queueError(actionBatch, hook, undefined);
@@ -6323,6 +6324,7 @@ export function runTransition(
 	let result: unknown;
 	try {
 		tickTransitionCount(+1);
+		if (hook !== undefined) hook.calls = true;
 		try {
 			result = fn();
 			if (result != null && typeof (result as { then?: unknown }).then === 'function') {
@@ -6346,6 +6348,7 @@ export function runTransition(
 		} finally {
 			ACTIVE_TRANSITION_ACTION_BATCH = parentActionBatch;
 			TRANSITION_DEPTH--;
+			if (hook !== undefined) hook.calls = nested;
 		}
 	} catch (err) {
 		failSyncTransition(err, actionBatch, submitRec, hook);
@@ -6378,6 +6381,7 @@ function attachAsyncTransition(
 	// is already 0 by then — the synchronous slice has returned).
 	ASYNC_TRANSITION_COUNT++;
 	const start = hook?.starts;
+	if (hook !== undefined) hook.actions++;
 	let settled = false;
 	const settle = () => {
 		if (settled) return;
@@ -6389,6 +6393,7 @@ function attachAsyncTransition(
 		// to urgent before a suspending transition render gets to hold its DOM.
 		tickTransitionCount(-1);
 		ASYNC_TRANSITION_COUNT--;
+		if (hook !== undefined) hook.actions--;
 		if (SUBMIT_DISPATCH_DRIVER && submitRec !== null) SUBMIT_DISPATCH_DRIVER.settle(submitRec);
 		// The action window (may have) closed — apply queued requestFormReset()s.
 		if (FORM_RESET_DRIVER) FORM_RESET_DRIVER();
@@ -6423,6 +6428,8 @@ function useTransitionImpl(
 			at: 0,
 			error: undefined,
 			starts: 0,
+			calls: false,
+			actions: 0,
 			logs: false,
 			isPending: false,
 			scope,

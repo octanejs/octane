@@ -1303,8 +1303,9 @@ If an Action of `useTransition` fails, its error shows without waiting for other
 Actions that still run. React waits for them. As in React, a newer start of the
 same hook replaces the error. Octane logs a replaced error, or one whose component
 the Action removed, with `console.error`, where React drops it. A start inside the
-Action itself doesn't replace its error, where React drops that one too. Outside of
-event handlers, Octane can't tell such a start from a new one.
+Action itself doesn't replace its error, where React drops that one too. While an
+Action of the hook runs, Octane can't tell such a start from a new one, except in
+event handlers.
 
 ## Attributes: native names, React's value rules
 

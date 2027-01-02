@@ -50,7 +50,8 @@ export function TransitionOwners(props: {
 }
 
 export interface FailingTransitionProps {
-	onClick: () => void;
+	/** Also the action of the form. */
+	onClick: () => void | Promise<void>;
 	bind: (controls: FailingTransitionControls) => void;
 	text: PromiseLike<string>;
 }
@@ -65,7 +66,7 @@ export function FailingTransitionOwner(props: {
 }) @{
 	const [pending, start] = useTransition();
 	props.bind(start);
-	<output>{(pending ? 'saving' : 'content') as string}</output>
+	<p>{(pending ? 'saving' : 'content') as string}</p>
 }
 
 function WaitingError(props: { error: unknown; text: PromiseLike<string> }) @{
@@ -76,7 +77,7 @@ function WaitingError(props: { error: unknown; text: PromiseLike<string> }) @{
 export function FailingTransition(props: FailingTransitionProps) @{
 	const [left, setLeft] = useState(false);
 	const leave = () => setLeft(true);
-	<div onClick={() => props.onClick()}>
+	<form onClick={() => void props.onClick()} action={() => props.onClick()}>
 		@try {
 			@if (left) {
 				<i>next page</i>
@@ -86,5 +87,5 @@ export function FailingTransition(props: FailingTransitionProps) @{
 		} @catch (error) {
 			<WaitingError {error} text={props.text} />
 		}
-	</div>
+	</form>
 }

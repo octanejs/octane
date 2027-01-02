@@ -2707,6 +2707,10 @@ export interface TransitionHookSlot extends QueuedCell {
 	error: { value: unknown } | undefined;
 	/** How often it has started. Only the newest Action's error shows. */
 	starts: number;
+	/** Its callback is running. */
+	calls: boolean;
+	/** How many of its Actions haven't settled. */
+	actions: number;
 	/** An error that still waits when the component goes is logged. */
 	logs: boolean;
 	isPending: boolean;

@@ -188,7 +188,7 @@ describe('transition owner lifetimes', () => {
 		function mountFailing() {
 			const text = deferred<string>();
 			let controls!: FailingTransitionControls;
-			let run!: () => void;
+			let run!: () => void | Promise<void>;
 			const root = mount(FailingTransition, {
 				bind: (value) => (controls = value),
 				onClick: () => run(),
@@ -201,7 +201,15 @@ describe('transition owner lifetimes', () => {
 				click: (action: (controls: FailingTransitionControls) => Promise<void>) =>
 					act(() => {
 						run = () => controls.start(() => action(controls));
-						root.click('div');
+						root.click('form');
+					}),
+				/** Sends the form. Its own action starts the other one. */
+				submit: (action: (start: FailingTransitionControls['start']) => void | Promise<void>) =>
+					act(() => {
+						run = () => action(controls.start);
+						root
+							.find('form')
+							.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
 					}),
 			};
 		}
@@ -257,6 +265,31 @@ describe('transition owner lifetimes', () => {
 					expect(log).not.toHaveBeenCalled();
 				} finally {
 					other.resolve();
+					log.mockRestore();
+					root.unmount();
+				}
+			},
+		);
+
+		it.each(['in a form action', 'after an await in a form action'])(
+			'shows the result if it starts again %s while its error waits',
+			async (where) => {
+				const { root, text, click, submit } = mountFailing();
+				const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+				try {
+					await click(fail);
+					await submit(
+						where === 'in a form action'
+							? (start) => start(async () => {})
+							: async (start) => {
+									await null;
+									start(async () => {});
+								},
+					);
+					expect(log.mock.calls).toEqual([[failure]]);
+					await act(() => text.resolve(', details'));
+					expect(root.container.textContent).toBe('content');
+				} finally {
 					log.mockRestore();
 					root.unmount();
 				}
