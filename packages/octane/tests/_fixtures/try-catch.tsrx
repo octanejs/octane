@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useLayoutEffect } from 'octane';
+import { ErrorBoundary, use, useState, useCallback, useEffect, useLayoutEffect } from 'octane';
 import { __runOnCatch } from 'octane/internal/client';
 
 // Inner component that throws on render when `props.bang` is true.
@@ -187,4 +187,39 @@ export function ChildrenBoundaryHost(props) @{
 			<ThrowsOnRender bang={props.bang} />
 		</ChildrenBoundary>
 	</div>
+}
+
+type Reload = { request(): Promise<string>; again(reset: () => void): void };
+
+function Orders(props: Reload) @{
+	<p class="ok">{use(props.request()) as string}</p>
+}
+
+function Retry(props: Reload & { error: Error; reset: () => void }) @{
+	<button onClick={() => props.again(props.reset)}>{props.error.message as string}</button>
+}
+
+export function ReloadInCatch(props: Reload) @{
+	@try {
+		<Orders {...props} />
+	} @catch (error, reset) {
+		<Retry {...props} error={error as Error} reset={reset} />
+	}
+}
+
+export function ReloadInErrorBoundary(props: Reload) @{
+	<ErrorBoundary
+		fallback={(error, reset) => <Retry {...props} error={error as Error} reset={reset} />}
+	>
+		<Orders {...props} />
+	</ErrorBoundary>
+}
+
+export function ReloadBelowPending(props: Reload & { page: (props: Reload) => unknown }) @{
+	const Page = props.page;
+	@try {
+		<Page request={props.request} again={props.again} />
+	} @pending {
+		<p class="wait">loading</p>
+	}
 }
