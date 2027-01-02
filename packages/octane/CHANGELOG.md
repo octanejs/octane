@@ -1,5 +1,212 @@
 # octane
 
+## 0.47.0
+
+### Minor Changes
+
+- 84eda9d: Fix hooks in a `@switch` arm that kept using the first value of a variable from the same arm:
+
+  ```tsrx
+  @case 'counter': {
+  	const [n, setN] = useState(0);
+  	const double = useMemo(() => n * 2); // stayed 0
+  	<button onClick={() => setN(n + 1)}>{double as string}</button>
+  }
+  ```
+
+  `useEffect`, `useMemo`, `useCallback` and the other hooks without a dependency list left such variables out of the list that Octane generates. These effects now run again when a value they read changes, as they already do in `@if`.
+
+  Also fix server HTML that differed from the browser if a `@switch` is used as a value and an arm assigns its variable again after using it: `let m = 0; const label = @if (m === 0) { <b>{m as string}</b> }; m = 1;`. The server wrote 1 and the browser 0, so hydration discarded the server's content.
+
+  Fix two more crashes of the server ("v is not defined") with a directive that is used as a value:
+
+  - It contains a JavaScript `switch` that declares and changes a variable directly in a `case`: `const x = @if (open) { switch (kind) { case 1: let v = 0; v = 5; } … }`.
+  - It is a `@for` in a `@{ … }` inside a callback such as `.map((row) => …)`, and only its `@empty` uses `row`.
+
+  Strong mode now treats the variables of an arm as it does in `@if`. It accepts correct dependency lists there, such as `[n]`, which it used to reject. It can also report new errors: leave out the list for `OCTANE_STRONG_EXPLICIT_DEPENDENCIES`, remove or use the state for `OCTANE_STRONG_WRITE_ONLY_STATE`, and finish assigning the variable before the hook for `OCTANE_STRONG_UNTRACKED_EFFECT`.
+
+### Patch Changes
+
+- bf37765: Keep the page when a `useActionState` action fails after its form has gone. If a
+  visitor submitted a form, moved on, and the request then failed, the error
+  replaced the new page with the nearest `@catch`, often the one around the whole
+  app. Without such a boundary Octane crashed with "Cannot read properties of null
+  (reading 'insertBefore')", and later errors could go missing. The error of an
+  action whose component has gone now goes to `console.error`.
+
+  An action error that a `@catch` shows now also reaches the root's
+  `onCaughtError`, once, and it shows even if that `@catch` waits for data.
+- 86cbed8: A call or a property read that is the direct child of a component in returned JSX, such as `<Theme value={name}>{readTheme()}</Theme>`, now gives the same result on the server and in the browser. Before, the server evaluated it outside `<Theme>` and the browser inside it, so hydration could throw the page away. A `<Suspense>` around such a call now also shows its fallback on the server. In an app that uses signals, the server no longer runs such a call a second time outside the component.
+- 4ee800c: Let code call a `@{ … }` function in more places. These calls threw "Cannot read properties of undefined (reading 'slots')": `{price(total)}` when `price` comes from another file or only the inside of a `<Hydrate>` calls it, a function that's called at once, a method of an object literal, and `<List>{(row) => @{ … }}</List>` when `List` calls its child. Hooks in such a function also work when a component calls it as a render prop. A function from another file needs a name that starts with a lower-case letter.
+- 25e6ff2: In development and profiling builds, children that change to those of another component are shown now, as in `<div>{on ? props.children : props.other}</div>`. The page kept the old content or went empty there, while the production build was right.
+- 4532f4f: Keep the page when a `@catch` replaces failed content and a cleanup of that content throws as well. The same `@catch` now shows the cleanup's error. Before, an effect cleanup removed the whole root, or the content of the next `@catch` further out. The error of a layout effect cleanup, an insertion effect cleanup or a ref only reached `onUncaughtError`.
+
+  The same goes for a cleanup in the fallback of a `@catch` when the user tries again, and in a `@pending` when its data is there.
+
+  `onCaughtError` gets such an error at once, even while the `@catch` waits for its own data.
+
+  If the `@catch` waits for data when a cleanup throws, the update that ran the cleanup still goes through. Before, an update that removed a part with a failing layout effect cleanup stopped halfway: content further down the page kept its old text, lists and input values for good, and no effects ran.
+
+  If a ref cleanup throws because a `@pending` hides its content, the `@catch` shows the error, and the other refs still detach. Before, the error only reached the console, and the refs after it stayed attached. The message waits until the `@pending` is done. Before, the one of a layout effect cleanup already showed next to "loading".
+
+  If several effects or refs fail in one commit, an error whose whole `@try` has already left goes to `console.error` when there is no `onCaughtError`.
+
+  `onCaughtError` also gets the first error if that of the cleanup takes its place while the `@catch` still waits for its data. Without an `onCaughtError`, `console.error` gets it, and the errors of cleanups that no `@catch` shows.
+- c2d04f8: Show the error of a cleanup when its `@catch` loads data and there is no `@pending` further out. Before, the page kept what it showed until then, even after the data was there, and only `onCaughtError` heard of the error. The same goes for an effect or a ref that throws as it starts.
+
+  If several such errors come before the data is there, the `@catch` shows the last one. A `reset` before that drops the message. If the data fails to load, the next `@catch` further out shows, as in React. If there is none, the root unmounts.
+
+  Start the request outside of the `@catch` content, or put a `@pending` around it. If every render starts a new request, the message can't show, and Octane gives up after the second one. If the `@catch` throws the promise itself instead of calling `use()`, it gives up after ten tries.
+
+  `onCaughtError` also gets the first error if that of a cleanup takes its place in a transition, while a `@pending` further out shows.
+- fc9d8a9: Run the layout effects and attach the refs of a `@catch` that shows because a ref or its cleanup threw in a `flushSync` update. They never ran, although the content was on the page.
+
+  Also report the error of an effect cleanup that fails because its content gets hidden, by a `@pending` further out or a hidden `<Activity>`. The `@catch` showed the error, but `onCaughtError` never got it.
+
+  In both cases, `act()` in tests could also give up with "scheduler did not stabilize".
+
+  If several effects or refs fail in one commit, an error whose whole `@try` has already left is now only reported. Before, the error of a layout effect could replace the one that the `@catch` further out shows. And `flushSync` could throw "Cannot read properties of null" if another layout effect removed the root.
+- b5333d8: A page now keeps its server HTML when it hydrates returned JSX with a `@{ … }` block in an element below a component, such as `<Box><section>@{ <p>{name}</p> }</section></Box>`. Before, the browser threw the HTML away and built it again.
+- e8fe0aa: A head tag next to your content no longer makes the browser build the page again. In `return <><title>Shop</title><Layout>…</Layout></>` and in `<main><title>Shop</title>{name}</main>`, hydration reported a mismatch and replaced the server's page, which lost focus and typed text. This applied to `<title>`, `<meta>`, `<link>`, `<script async>` and `<style href precedence>`, and to a text passed as `{children}` to a layout with such a tag.
+- a017520: Show the right content when a component sets the state while the page renders.
+  If such a render prepared content for `{open ? <Panel /> : null}` and then took
+  it back, the content stayed on the page. In other places it was missing after
+  it had been taken back and shown again.
+- 0d52b68: Keep a record gone that you add and delete again right away while another list of its type still
+  loads. It used to come back in open views and stay until their next load. Also save changed lists
+  before noting in the journal that a later edit replaced an older one, so an app that is killed in
+  that moment starts with them again.
+- b84e5b5: Let a read finish loading while a feed keeps changing it. After 20 restarts or 2 seconds it shows the reply with the feed's changes since, marked stale, and loads again once the feed pauses, or after a second.
+- b79a7a7: Show a newly opened list while this tab, or another tab on the same data worker, keeps writing. Each confirmed write made the first load start over, so the list could stay on its loading state until the writes stopped. A view no longer starts over for a write to a type it doesn't show. Other first loads start over at most 20 times or for 2 seconds, then show the reply with the edits since, marked stale, and load again.
+- e0ba66e: Reload the views of a record when somebody else changed it while a write was out and the write's reply arrives after that change, from the server or through `settle()`. The views could keep the older record. They show the reply first, then what the server has.
+- 052ffdc: Keep a record that somebody else deleted off the screen when your own earlier write to it is answered late. Before, the reply brought it back into every view, and it stayed there until the next load. The views now load again instead, so a record that your write created anew still shows.
+- af4646c: Leave comments next to a removed name out of the browser's source maps too. In a `*.data.ts` file, `import { /* note */ db, limit } from './db.ts'` lost `db`, which only a serving function used, but the map still had the note.
+- fac83bf: Keep the stale marks of every open tab when tabs save to the same storage without a shared worker. The last tab to save erased the others' marks, and an old value could then show as up to date after a restart. `store.forget()` now also deletes the read's own mark, which holds its name and input.
+- b365c46: Move a page further down a list when another view loads a new, moved or removed row above it before the feed or a write's reply reports that row. The page could stay one row off without being marked as stale.
+- d1c766c: Save a persisted view as stale while it still has to check what the server has. If it was closed, or the page was reloaded, before that check ran, the saved list came back as fresh and could keep missing a record.
+- 96eb1db: Keep the newest text on screen when a load that was sent after a write reaches the server before it. A field that shows a record directly could lose a letter typed in quick succession. If a feed leaves out your own writes and then brings an event from before one of them, the store now loads that record and the open lists of its type again a second later. Before, the list kept the older row until something else loaded it.
+- fac83bf: Keep saving values when the saved stale marks can't be read, for example because they're damaged. That used to turn `persist` off on this and every later start. Now all saved values load again once. The same happens if other tabs save so often that a start can't keep up with their marks.
+- a8b757b: Show what the server has after a later edit to a record is saved, although an earlier edit got no
+  answer, for example because the connection dropped. The unanswered edit used to cover the later one
+  in every open list and view, in all tabs and after a restart, until the app named its outcome.
+- 5452ece: Fix `useDeferredValue` next to a component that waits for data without a `@try` around it. The copy could keep the old value for good, and in a hidden `<Activity>` a copy with an initial value could render again and again until the data arrived.
+- ac6aa5f: Remove a new record from your lists when somebody else deletes it, also while a detail page for
+  another deleted record is open. That page's failed load kept the store from forgetting your finished
+  write, and lists went on showing the record until they loaded again.
+- a478b86: Show what the visitor typed when new content reads its signal first. If the input was still waiting in a `<Hydrate>`, a new list row could show the signal's old value until that `<Hydrate>` woke up.
+- 0815833: Keep a component that still loads its data in its place when a transition is interrupted.
+  If its branch then also showed a part behind it, such as an inner `@try`, that part could
+  appear in front of the component, stay on the page after the branch was switched off, and
+  make the next switch fail.
+- 6a98e73: Stop a `@catch` that goes round without end. If a ref or a layout effect always throws, and the fallback calls `reset()` as soon as it shows, the page froze. After 50 tries, the next `@catch` further out now shows "Maximum update depth exceeded". Its `cause` is the error that the part throws.
+- 92ecc73: Remove the old page when the document around it fails after hydration. In a TanStack Start app with a `shellComponent`, a header in the document that failed in an update left the whole old page in place, with the error message below it. `reset()` then added the page a second time. Now only the message shows, and `reset()` brings back one page.
+
+  The same goes for other apps that hydrate with `HYDRATION_RANGE_BOUNDARY`, and for an error in a cleanup of the fallback: the same `@catch` shows it, not the next one further out.
+
+  If an effect, a ref or a cleanup fails there, the message that replaces the content now runs its own effects too. And if a cleanup fails while the fallback of an outermost `<Suspense>` replaces the content, the fallback stays in the page, where an `<ErrorBoundary>` inside it used to take the error.
+- 1530568: Show a part again when an update repairs it while its `@catch` still waits for data and a `@pending` further out shows. The update was lost, and the error appeared as soon as the data was there. As in React, the part keeps its state, and `onCaughtError` only gets the error if the `@catch` shows. An error of an effect, a ref or a cleanup in that part is always reported.
+- cf03765: Report an error that a `@catch` throws itself. If content failed in an update,
+  its `@catch` threw as well, and an outer `@catch` showed that second error,
+  `onCaughtError` never got it. It now gets it once.
+- 6d67d36: Keep what a visitor typed when a `<form action={fn}>` action throws before it
+  returns. Octane reset the form as if the action had worked. An action that
+  returns a promise which rejects already kept the fields.
+- c90ea9d: Warn in development when a `<title>`, `<meta>` or `<link>` that is a JSX value, such as `{url && <link rel="canonical" href={url} />}`, stays in the page. React moves it to the `<head>`. Put it in an `@if` or in a component of its own instead.
+- 92aabd7: Report a split `<Hydrate>` child that assigns a variable declared outside it, such as `count++`, with a clear compile error (`OCTANE_HYDRATE_CAPTURE_ASSIGNMENT`). It could never work: Vite stopped with an error about a constant in generated code, and with Rsbuild the page was built, but the assignment failed in the browser with "Assignment to constant variable".
+- 5d891ff: Load a page with a split `<Hydrate>` when an `enum`, a `namespace` or an `import Name = …` alias reads an import, or a constant that the `<Hydrate>` uses too. The page stopped with "sizes is not defined" as soon as its module loaded. A component in a `<Hydrate>` can now also read a `namespace`, and enums and classes with `constructor(readonly label = prefix)` inside a `<Hydrate>` work. In a file with a `<Hydrate independent>`, only the case with an import changes.
+- 49a785a: An independent `<Hydrate>` that first appears in the browser now shows its content. It stayed empty without a message, for example in a condition, on a page reached by client navigation, or inside an ordinary `<Hydrate>` that renders again after a hydration mismatch.
+- 4cb9e61: Keep what a visitor enters into a signal-bound control that streams in after the first part of the page. The server now sends the code that records it with the first later part that has such a control. Before, the control kept the new value and the signal the old one.
+- 27712d1: Fix the `@empty` part of a list staying on the page beside the list's rows. It
+  happened when that part had to wait for data the first time it was shown, such as
+  suggestions that load when a search finds nothing. Once the list had rows again,
+  the suggestions, or the elements around them, were not removed.
+- d73d4cc: Fix list rows that stay on the page after they were removed, or show up in the
+  wrong place. It happened when a transition added a row whose component chooses
+  what it shows, such as `row.open ? <Details /> : <Summary />` or an `@if`, and
+  the transition was long enough to be split into slices.
+- e27d119: Fix a crash when a list row changes back before its data has arrived. If a row
+  of a `.map()` list turned from a plain element into a component that had to wait
+  for data, such as `row.open ? <Details /> : <li />`, and then back, the update
+  failed with "Cannot read properties of null (reading 'isConnected')" and the page
+  kept showing the fallback. If another row started to wait at the same time, the
+  row that had changed back was missing from the page.
+- 03e47fc: Let a list row leave while the row before it waits for data. If a row had just
+  started to load, for example after a click on "Show price", and the next row was
+  then removed, Octane threw "The child can not be found in the parent." and showed
+  hidden rows next to the `<Suspense>` fallback. Lists from `.map()` were affected,
+  and `@for` lists whose rows are one component.
+- ecc4575: Keep a new list row when the row after it waits for data. If two rows were added
+  together and the second one had to load something, the first one was missing from
+  the page, also after the data had arrived. This happened in `@for` lists inside
+  `<Suspense>` or `@pending` whose rows are one component without hooks that
+  chooses what it shows.
+- bf9d906: Fix lists that stay incomplete after their data has arrived. It happened when a
+  list was rendered in slices, which a page does once it uses transitions, while
+  its rows or something beside the list waited for data. In production builds, a
+  list stayed empty if its first data was still on the way. In a list that was on
+  the page already, a new row could be missing, or a row kept its old content. It
+  stayed like that until the items changed again.
+- 96648cb: Keep the page when a transition fails after rendering for more than five seconds and its `@catch` waits for data. The page was replaced by the `@pending` around it, or its place stayed empty.
+- bfdd675: Show the second part of a condition when it's a condition that waits for data.
+  In `@if (open) { <><A />@if (more) { <B /> }</> }`, with `use()` in both
+  components, the page showed `A` and never `B`, and the console said "The child
+  can not be found in the parent." If only `B` waited, it could stay on the page
+  after `open` was switched off.
+- da09010: Build a `<Hydrate>` inside another `<Hydrate>` in a `.tsx` file with Vite. `vite build` stopped with "Failed to detect the lang of …/Page.tsx?octane-hydrate=0.0", because Vite took the `.0` in the name of the inner part for a file extension. `.tsrx` files and the development server weren't affected.
+- 1854db5: `createPortal(open ? props.children : props.other, target)` shows the children of the other component now when the two were written in different components. The portal kept the first ones. The new children start afresh, as in any other element.
+- 13226be: A context provider in an element with a `key` no longer crashes a production build with "body is not a function". It happened when the context was created and used in one `.tsrx` file and the provider stood in an `@{ … }` template, as in `<section key={id}><Theme value={theme}>…</Theme></section>`. The same goes for a provider in a `<Fragment>` with a `key`, in `<html>`, `<body>` or `<noscript>`, and in HTML that the browser would rearrange, such as a `<div>` in a `<p>`.
+- 8d86c19: Show a component that loads data where it belongs when a transition renders in steps.
+  If a step ended right before the component, and the component then had to wait for its
+  data, it could be missing from the page, appear behind the list it stands in front of,
+  or stop the update with an error.
+- 8d8e5eb: Fix an element that shows raw HTML at one time and children at another, such as
+  `editing ? <div><Editor /></div> : <div dangerouslySetInnerHTML={{ __html }} />`.
+  Switching to a component removed the whole page with the error that only one of
+  `children` and `dangerouslySetInnerHTML` can be set, and switching back to the
+  raw HTML didn't run the component's cleanups.
+- 3aefc66: Render a page with a `ref` on an element in a fragment inside a condition: `<label>{open ? <>{long ? <textarea ref={box} /> : <input />}</> : null}</label>` in an `@{ … }` body, or in the returned JSX of a component without hooks. The whole page failed at its first render with "Cannot read properties of undefined (reading 'disposed')".
+- 7c7ce97: Give each ref its element once when it shows, and take it back once when it's hidden.
+
+  If an update showed a new element, or changed a ref, and other content in the same `@try` waited for data, the ref could be called with `null` before it ever got its element. That also happened to a callback that returns a cleanup, so `ref={(element) => { element.addEventListener(…); return () => … }}` threw an error. If the update was a transition and the content failed, the old ref never gave its element back, and its listener stayed.
+
+  Also, if the update that shows a hidden `<Activity>` changes a ref from a spread, the ref from before no longer gets the element.
+- 432efeb: Show the content again after a "Try again" button calls `reset()` and the content has to load first: without a loading state around it, the error stayed for good, even once the data had arrived.
+- 7422c09: Don't show a list row that one render adds and takes out again, which happens
+  when a component sets the state while the page renders.
+- 4ed5fb6: Show the saved value when a request fails that replaced a restore. If something invalidated a read
+  while its saved value was still coming from storage, for example a feed that connected, the read
+  fetched at once and no longer looked at storage. Without a network, the app then showed an error
+  although it had a saved value. That value now shows, as stale.
+- d96bdc2: Keep the server HTML of a split `<Hydrate>` that is inside a `.map()`, a condition such as `{open && …}`, an array, a variable or JSX passed as a prop. Before this fix such a part was drawn again when it hydrated, so text typed into it was lost.
+- b549b15: Fix the build error "Cannot import from `server`" for a `<Hydrate>` whose content calls a function from a `module server`, `module worker` or `module sharedWorker` block in the same file.
+- af0d14c: Keep the state of the parts around one that fails in a transition if their `@pending` already shows, and show the error.
+
+  If the `@catch` of an outer `@try` had to load data, the content started again from the beginning once that data was there, without the error.
+- 4734396: Stream the late parts of a component that returns a fragment. If the fragment held a `<title>` or another head tag, an `@if` or another directive, a `<Suspense>` in it stayed at its fallback, and `onError` reported that the boundary "no longer has resumable work". `prerender` could fail on such a page with "exceeded 50 suspense passes".
+- 48bb499: `<style href precedence>` now works inside a condition, a `.map()`, a variable, a prop, and the children of a component. Its CSS was missing there, or the file didn't compile. In returned JSX, an `href` that isn't a fixed text (`<style href={id} precedence="low">`) no longer stops the page with "id is not defined". The same goes for a `<meta>`, `<link>` or `<script async>` with such a value in an `@{ … }` block there. In an SVG, the style now goes to the `<head>` as well.
+- 3841988: Keep the `<title>` of an SVG in the SVG when it comes from a list or a directive: `<svg>{points.map((point) => <title key={point.id}>{point.label}</title>)}</svg>`, and the same with `@for`, `@if`, `@switch`, `@try` or `<Activity>` in returned JSX. The browser moved the title to the page's `<head>`, where it could change the title of the tab. After server rendering it was in both places. A `<link>` in an SVG did the same.
+- c5b5164: Fix text that appeared twice in a server-rendered page. If an element inside a
+  component's children had two texts next to each other, such as
+  `<Card><p>Hello {name}{open && <Badge />}</p></Card>`, the page showed
+  "AnnHello Ann" as soon as the component appeared. Elements beside the component
+  also stay in the document then, so an iframe in them no longer reloads.
+- 4cc6593: Fix a `startTransition` update that could get lost after a page with nested `@pending`s had shown its data in several steps and was then removed.
+- 313fed5: Keep a transition that changes something behind a fallback. When an outer `@try` showed its `@pending` block and a transition loaded data for an inner `@try`, that update could get lost, so the old content came back, or `isPending` stayed `true` for good. With `setTransitionFallbackTimeout`, such a page could also render again after every timeout and never show its fallback.
+- e5ea002: Show the error of an action that runs in a `useTransition` even if the `@catch`
+  waits for data and there is no `@pending` around it. `onCaughtError` got the
+  error, but the page stayed as it was, even once the data was there. `isPending`
+  now stays true until the error shows. "Maximum update depth exceeded" had the same
+  problem when a chain of updates was too long.
+
+  If you start again while the error waits and that works, the page shows the new
+  result. The newest start of a `useTransition` decides what shows, as in React.
+  The error of an older one, or of an action that removes its component, goes to
+  `console.error`.
+- c3258c8: Show clicks and other updates again while the `@catch` of a failed transition loads data.
+
+  If the `@try` also had a `@pending`, the page stayed as it was until that data was there, and `isPending` was already `false`. Now updates show at once, and `isPending` stays `true` until the `@catch` shows, as in React.
+- a210ff9: Remove a component that waited for data when the page no longer returns it. With `return open ? <Details /> : null` as the only child of `<Suspense>`, the details stayed in the page after `open` became false if their first render had waited, for example in `use()`. After the next opening they were there twice. The same happened when `Details` chose between elements, as in `return empty ? <p>Nothing</p> : <section><Data /></section>`, when the page returned text or another component instead, in `<Activity>`, in list rows and on hydrated pages. Such a component also keeps its place now when a transition is split up while it arrives together with new neighbors. It could land behind them before.
+
 ## 0.46.1
 
 ### Patch Changes

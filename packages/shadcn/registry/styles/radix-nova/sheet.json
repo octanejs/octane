@@ -12,8 +12,8 @@
     }
   ],
   "dependencies": [
-    "@octanejs/lucide@0.1.92",
-    "@octanejs/radix@0.1.100",
+    "@octanejs/lucide@0.1.93",
+    "@octanejs/radix@0.1.101",
     "cn"
   ],
   "registryDependencies": [
