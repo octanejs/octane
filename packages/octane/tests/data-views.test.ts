@@ -1002,7 +1002,12 @@ describe('octane/data views', () => {
 				return reply;
 			};
 			const { port1, port2 } = new MessageChannel();
-			if (where !== 'alone') createDataOwner({ transport }).connect(port1);
+			if (where !== 'alone') {
+				const owner = createDataOwner({ transport });
+				owner.connect(port1);
+				// Else its timer runs on, and can fire in a later test that counts timers.
+				onTestFinished(() => owner.disconnect(port1));
+			}
 			const store =
 				where === 'alone'
 					? createDataStore({ transport })
@@ -1145,8 +1150,8 @@ describe('octane/data views', () => {
 	);
 
 	/**
-	 * A store whose replies wait for `answer`. A write goes by the ID it patches, a load by its
-	 * read and offset. `shown` holds each title 'b1' had in the library, or in what `open` reads.
+	 * A store whose replies wait for `answer`. A write goes by the ID it patches or else its name, a
+	 * load by its read and offset. `shown` holds each title 'b1' had in the library, or in what `open` reads.
 	 */
 	async function answering({
 		before,
@@ -1166,7 +1171,8 @@ describe('octane/data views', () => {
 			persist,
 			transport: async (request, signal) => {
 				const input = request.input as BookRow & { offset: number };
-				const key = request.kind === 'write' ? input.id : `${request.name} ${input.offset}`;
+				const key =
+					request.kind === 'write' ? (input.id ?? request.name) : `${request.name} ${input.offset}`;
 				await before?.(key);
 				// As over HTTP: a field that a write cleared is missing in the reply.
 				const reply = JSON.parse(JSON.stringify(await server.transport(request, signal)));
@@ -1230,6 +1236,70 @@ describe('octane/data views', () => {
 		store.settle(operationId, true, first);
 		await answer('books.library 0');
 		expect(shown).toEqual(['Book 01', 'Mine', 'Mine*']);
+	});
+
+	describe('a record that somebody deletes while the reply of a write to it is out', () => {
+		const deletes = (server: ReturnType<typeof libraryServer>, store: DataStore, id: string) => {
+			const book = server.books.get(id)!;
+			server.books.delete(id);
+			receive(store, [{ remove: Book, id }]);
+			return book;
+		};
+
+		it('does not come back with the reply', async () => {
+			const { server, store, shown, answer, handled } = await answering();
+			const write = store.write(rename, { id: 'b1', title: 'Mine' });
+			await handled('b1');
+			deletes(server, store, 'b1');
+			await answer('b1');
+			await write;
+			expect(shown).toEqual(['Book 01', 'Mine', 'gone']);
+			await answer('books.library 0');
+			expect(shown).toEqual(['Book 01', 'Mine', 'gone']);
+		});
+
+		it('leaves the list with its next load when the write created it', async () => {
+			const { server, store, all, answer, handled } = await answering();
+			const write = store.write(add, { title: 'Book 02' });
+			await handled('books.add');
+			deletes(server, store, 'srv-1');
+			await answer('books.add');
+			await write;
+			await answer('books.library 0');
+			expect(titles(all)).toEqual(['Book 00', 'Book 01']);
+		});
+
+		it.each([
+			['before the reply', 0],
+			['before the reply, without an event', 1],
+			['after the reply', 1],
+		])('shows with the write when somebody restores it %s', async (when, loads) => {
+			const { server, store, shown, answer, handled } = await answering();
+			const write = store.write(rename, { id: 'b1', title: 'Mine' });
+			await handled('b1');
+			const book = deletes(server, store, 'b1');
+			const restore = () => {
+				server.books.set('b1', book);
+				if (!when.endsWith('event')) receive(store, [{ put: Book, value: { ...book } }]);
+			};
+			if (when !== 'after the reply') restore();
+			await answer('b1');
+			await write;
+			if (loads) await answer('books.library 0');
+			if (when === 'after the reply') restore();
+			expect(shown).toEqual(['Book 01', 'Mine', 'gone', 'Mine']);
+			expect(server.log.slice(1)).toEqual(['patch b1', ...Array(loads).fill('books.library 0+24')]);
+		});
+
+		it('shows with a write made after the deletion, without another load', async () => {
+			const { server, store, shown, answer } = await answering();
+			server.books.set('b1', deletes(server, store, 'b1'));
+			const write = store.write(rename, { id: 'b1', title: 'Mine' });
+			await answer('b1');
+			await write;
+			expect(shown).toEqual(['Book 01', 'gone', 'Mine']);
+			expect(server.log.slice(1)).toEqual(['patch b1']);
+		});
 	});
 
 	it("takes a change from the list in another write's reply over the older row of a late reply", async () => {
@@ -1976,7 +2046,7 @@ describe('octane/data views', () => {
 		expect(shown()).toEqual(['Last', 'Book 01']);
 	});
 
-	it('loads a list after a late event when a late reply brings the deleted record back', async () => {
+	it('keeps a deleted record out when a write to it is settled late', async () => {
 		const { server, store, book, later, before, write, feed } = await written();
 		await write;
 		const slow = { id: 'b0', starred: false, from: 'offline' };
@@ -1986,9 +2056,19 @@ describe('octane/data views', () => {
 		receive(store, [{ remove: Book, id: 'b0' }]);
 		expect(book('b0')).toBeUndefined();
 		store.settle(error.operationId, true, { ...before[0]!, title: 'Mine', starred: false });
-		expect(book('b0').title).toBe('Mine');
+		expect(book('b0')).toBeUndefined();
 		await later(1000);
 		expect(book('b0')).toBeUndefined();
+	});
+
+	it('loads a list after late events that delete and restore a record', async () => {
+		const { store, shown, later, before, write, feed } = await written();
+		await write;
+		receive(store, [{ remove: Book, id: 'b0' }]);
+		feed(before[0]!);
+		expect(shown()).toEqual(['Book 00', 'Book 01']);
+		await later(1000);
+		expect(shown()).toEqual(['Mine', 'Book 01']);
 	});
 
 	it('loads a list after a late event for a record that was deleted and restored', async () => {
