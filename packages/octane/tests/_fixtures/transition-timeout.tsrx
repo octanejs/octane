@@ -392,3 +392,41 @@ export function TimedHiddenRejection(props) @{
 		}
 	</div>
 }
+
+// A list and the details in it load on their own. The list's fallback covers both.
+function ListValue(props) @{
+	const [promise, setPromise] = useState(props.initialPromise);
+	props.set.list = setPromise;
+	<SuspendingLeaf promise={promise} />
+}
+
+function DetailsValue(props) @{
+	const [promise, setPromise] = useState(props.initialPromise);
+	props.set.details = setPromise;
+	@try {
+		<SuspendingLeaf promise={promise} />
+	} @pending {
+		<span>{'details loading'}</span>
+	}
+}
+
+export function ListWithDetails(props) @{
+	const [isPending, start] = useTransition();
+	props.set.start = start;
+	<div>
+		<span>{isPending ? 'busy' : 'idle'}</span>
+		@try {
+			<section>
+				@for (const part of ['list', 'details']; key part) {
+					@if (part === 'list') {
+						<ListValue set={props.set} initialPromise={props.initialPromise} />
+					} @else {
+						<DetailsValue set={props.set} initialPromise={props.initialPromise} />
+					}
+				}
+			</section>
+		} @pending {
+			<span>{'list loading'}</span>
+		}
+	</div>
+}
