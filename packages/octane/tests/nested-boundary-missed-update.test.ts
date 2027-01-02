@@ -55,6 +55,9 @@ const STATIC = (body: string, setup = '') =>
 	`${setup}export function App() { return <main><Suspense fallback={<i>loading</i>}>${body}</Suspense></main>; }`;
 const REVIEWS = (body: string) => `<Suspense fallback={<i>loading reviews</i>}>${body}</Suspense>`;
 
+const STORE =
+	'api.setId = (id) => { stored = id; for (const listener of [...listeners]) listener(); };\n';
+
 /** Where the product number lives, and how the inner area reads it. */
 const PAGES: Record<string, string> = {
 	'state above both areas': ABOVE(
@@ -86,7 +89,7 @@ export function App() @{
 	),
 	'a store': STATIC(
 		`<section><ShowStore name="product" />${REVIEWS('<ShowStore name="reviews" />')}</section>`,
-		'api.setId = (id) => { stored = id; for (const listener of [...listeners]) listener(); };\n',
+		STORE,
 	),
 };
 
@@ -188,6 +191,31 @@ describe.each(['dev', 'prod'])('a loading area inside one that an update hides (
 			}
 		},
 	);
+
+	// The store changes silently, because the component never appeared. `+` is an update of its own.
+	it.each([
+		['in the same component', '+2'],
+		['in the same component', '+2+3'],
+		['in the same component', '2+3'],
+		['in a component below', '+2+3'],
+		['in a component below', '2+3'],
+	])('follows a store read %s with state of its own: %s', async (place, updates) => {
+		const both = place === 'in the same component';
+		const { api, to, answer } = await open(
+			STATIC(
+				'<Reviews />',
+				`${STORE}function Reviews() { const [, setCount] = useState(0); api.update = () => setCount((n) => n + 1); ${both ? "const id = useSyncExternalStore(subscribe, () => stored); const value = use(load('reviews ' + id)); return <b>{value}</b>;" : 'return <ShowStore name="reviews" />;'} }\n`,
+			),
+		);
+		for (const update of updates) {
+			if (update === '+') await act(async () => (api as any).update());
+			else await to(+update);
+		}
+		const last = `reviews ${updates.at(-1)}`;
+		await answer(...new Set(api.requests));
+		expect(api.requests).toContain(last);
+		expect(await answer(last)).toBe(`${last}.`);
+	});
 
 	it('shows the new reviews as soon as they arrive, and nothing of the old ones after', async () => {
 		const { to, answer } = await open(PAGES['state above both areas']);

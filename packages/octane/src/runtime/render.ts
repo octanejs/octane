@@ -259,6 +259,7 @@ import {
 	HydrationMismatch,
 } from './hydration.js';
 import {
+	blockRare,
 	RENDER_VALID,
 	RENDER_CHECK_READS,
 	RENDER_INVALID,
@@ -837,7 +838,7 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 	const keptDeferred = block.pendingDeferred;
 	const keptEpoch = QUEUE_REINDEX_EPOCH;
 	const episode: number | undefined = (block as any).__warmEpisode;
-	// repeatsInputs, read once: an ordinary render makes no call for it.
+	// What renders now was given nothing new, as far as the components above it know.
 	const repeats = ROOT_SUSPENSE ? RESUME_REPLAY || UNCHANGED_TRY !== null : false;
 	let missedUpdate = false;
 	if (ROOT_SUSPENSE) {
@@ -1770,19 +1771,32 @@ export let RESUME_REPLAY = false;
  */
 let UNCHANGED_TRY: Block | null = null;
 
-/** What renders now was given nothing new, as far as the components above it know. */
-export function repeatsInputs(): boolean {
-	return RESUME_REPLAY || UNCHANGED_TRY !== null;
-}
-
 /**
  * `block` has new inputs of its own, so nothing below it is replayed. Its new
  * number says so again when a later slice or retry reaches the rest.
  */
-export function endReplay(block: Block): void {
+function endReplay(block: Block): void {
 	RESUME_REPLAY = false;
 	UNCHANGED_TRY = null;
 	(block as any).__warmEpisode = CURRENT_WARM_EPISODE = NEXT_WARM_EPISODE++;
+}
+
+/**
+ * An external store gave `block` another value. A component that never appeared has no
+ * subscription, so no update told it. In a replay this counts once until an update
+ * gives `block` another number: some stores change all the time.
+ */
+export function storeChanged(block: Block): void {
+	const episode: number = (block as any).__warmEpisode;
+	const replay = RESUME_REPLAY;
+	if (
+		replay
+			? episode === block.rare?.storeEpisode
+			: UNCHANGED_TRY === null || episode > (block.parentBlock as any)?.__warmEpisode
+	)
+		return;
+	endReplay(block);
+	if (replay) blockRare(block).storeEpisode = (block as any).__warmEpisode;
 }
 
 /**
