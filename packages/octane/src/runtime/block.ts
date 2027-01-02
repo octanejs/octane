@@ -142,6 +142,8 @@ import {
 import { nextSiblingGetter, getFirstChild, getNextSibling } from './templates.js';
 import { retireHostRange } from './events.js';
 
+declare const process: { env: { NODE_ENV?: string } };
+
 declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
 export type BlockKind = 'root' | 'control-flow' | 'dynamic' | 'portal';
@@ -744,6 +746,12 @@ export function renderReturnedValue(block: Block, out: unknown, reset?: true): v
 			existingRet.__kind !==
 				(ELEMENT_DESCRIPTORS && useSingleRoot ? 'componentSlotSlot' : 'childSlot')
 		) {
+			if (process.env.NODE_ENV !== 'production' && existingRet.__kind === undefined)
+				console.error(
+					'Octane: A function called a component, as in `Page(props, scope)`, and also returned ' +
+						'a value of its own. Only one of them can render. Return the component as JSX ' +
+						'instead, as in `return <Page {...props} />`.',
+				);
 			if (
 				ROOT_RENDER_TRANSACTION !== null &&
 				!existingRet.inherited &&

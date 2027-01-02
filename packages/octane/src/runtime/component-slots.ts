@@ -339,21 +339,40 @@ export function childrenAsBody(children: unknown): ComponentBody {
 	};
 }
 
+// Run a boundary's children in its body's own block, as a root runs its component.
+// A function that is not a compiled children body, such as the page an integration
+// passes to its root boundary, may return what it renders. Only a block that runs
+// one gets the handler for that, so a compiled `@try` does not retain it.
+// Nothing to show is `undefined` there: that removes content the function returned
+// before, but keeps what it drew itself, as in `{ Page(props, scope); return null; }`.
+function runBoundaryChildren(children: unknown, scope: Scope, extra?: unknown): unknown {
+	scope.block.outputHandler = renderReturnedValue;
+	const out: unknown = childrenAsBody(children)(undefined, scope, extra);
+	return out == null || out === false || out === '' ? undefined : out;
+}
+
+/** {@link runBoundaryChildren} for a body that still has work to do after its children. */
+export function renderBoundaryChildren(children: unknown, scope: Scope, extra: unknown): void {
+	const block = scope.block;
+	const out = runBoundaryChildren(children, scope, extra);
+	block.outputHandler = null;
+	if (out !== undefined || (scope.slots[0] as any)?.returnedOutput === true)
+		renderReturnedValue(block, out ?? null);
+}
+
 // A JSX boundary's children are its try body's only input. Like a compiled
 // `@try`, keep one body identity and carry that input in the env tuple: a
 // boundary that re-renders itself with unchanged children then retries its
 // retained attempt and signal owners, instead of restarting it as new inputs.
-const descriptorChildrenTryBody: ComponentBody = (_props, scope, env) => {
-	childSlot(scope, 0, scope.block.parentNode, (env as [unknown])[0], scope.block.endMarker);
-};
+const childrenTryBody: ComponentBody = (_props, scope, env) =>
+	runBoundaryChildren((env as [unknown])[0], scope);
 
 // Descriptor children remain inspectable values, but a scoped JSX descriptor
 // resolves them only after its represented boundary enters its try body. Reading
 // the accessor while constructing that body would move throws and suspension
 // outside the boundary, recreating the eager-JSX ownership bug.
-const scopedChildrenTryBody: ComponentBody = (_props, scope, env) => {
-	childrenAsBody((env as [{ children: unknown }])[0].children)(undefined, scope, undefined);
-};
+const scopedChildrenTryBody: ComponentBody = (_props, scope, env) =>
+	runBoundaryChildren((env as [{ children: unknown }])[0].children, scope);
 
 export function childrenTryBlock(
 	scope: Scope,
@@ -368,10 +387,10 @@ export function childrenTryBlock(
 	if (SCOPED_ELEMENT_PROPS.has(props)) {
 		body = scopedChildrenTryBody;
 		env = [props];
-	} else if (typeof props.children === 'function') {
+	} else if (isChildrenBlock(props.children)) {
 		body = props.children as ComponentBody;
 	} else {
-		body = descriptorChildrenTryBody;
+		body = childrenTryBody;
 		env = [props.children];
 	}
 	return tryBlockImpl(

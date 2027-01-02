@@ -6138,7 +6138,7 @@ export function ssrInNamespace(namespace: 'html' | 'svg' | 'mathml', render: () 
 // DESCRIPTOR. Normalize either shape to its HTML string — the server analogue of
 // the client `childrenAsBody`, so the JSX `<Suspense>`/`<ErrorBoundary>` built-ins
 // render their children whichever dialect authored the parent.
-function ssrChildrenHtml(children: unknown, scope: SSRScope): string {
+function ssrChildrenHtml(children: unknown, scope: SSRScope, returned = true): string {
 	// A provider or boundary built-in renders them inline in its own frame, so its
 	// owner links to their author's. The client renders a boundary's children in a
 	// slot or try body of their own instead, which links the same way (see
@@ -6146,7 +6146,8 @@ function ssrChildrenHtml(children: unknown, scope: SSRScope): string {
 	const author = SERVER_SIGNAL_BINDINGS_ENABLED ? childrenSignalOwner(children) : undefined;
 	if (author !== undefined) serverSignalOwner(FRAME, undefined, undefined, author);
 	if (typeof children === 'function')
-		return serverComponentOutput(children(undefined, scope), scope);
+		// What a boundary's function returns is its returned value, as on the client.
+		return serverComponentOutput(children(undefined, scope), scope, undefined, returned);
 	return ssrChild(children, scope);
 }
 
@@ -7145,7 +7146,8 @@ function renderServerContextProvider(
 	if (children == null) return '';
 	// `.tsrx` children are render functions; `.tsx` children are descriptors,
 	// arrays, or primitives and must keep the ordinary server serializer.
-	return ssrHtml(ssrChildrenHtml(children, scope));
+	// The client does not render what a function returns here.
+	return ssrHtml(ssrChildrenHtml(children, scope, false));
 }
 
 function readContext<T>(ctx: Context<T>): T {
@@ -11689,6 +11691,9 @@ export function ssrTry(
 	// threw, which the client reports once.
 	let freshReason = BOUNDARY_CLIENT_NATIVE;
 	const nativeFailureStart = NATIVE_SERVER_FAILURES;
+	// Every arm renders in the range that ssrTryArm writes, without a frame.
+	const outerReturnInRange = RETURN_IN_RANGE;
+	RETURN_IN_RANGE = MARKERS;
 	try {
 		try {
 			// A ViewTransition at the top of the CONTENT arm enters when the content
@@ -12117,6 +12122,7 @@ export function ssrTry(
 		}
 	} finally {
 		ASYNC_SCOPE = outerAsyncScope;
+		RETURN_IN_RANGE = outerReturnInRange;
 		if (boundaryIds) {
 			ID_PREFIX = outerIdPrefix;
 			ID_COUNTER = outerIdCounter;
