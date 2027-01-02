@@ -73,7 +73,6 @@ import type {
 	QueuedCell,
 	RootRenderOwner,
 	RefAttach,
-	HookSlot,
 	SuspenseRefEntry,
 	OffscreenCapture,
 	TrySlot,
@@ -893,9 +892,10 @@ export function linkAuthoredChildren(scope: Scope, children: any): void {
 	// Children evaluated in this scope recorded the scope itself.
 	if (author == null || author === scope || author === owner) return;
 	ensureHooks(scope).set(CHILDREN_SIGNAL_OWNER, children);
-	if (owner)
-		(owner as { enclosingOwner?: SignalRendererOwnerIdentity }).enclosingOwner =
-			childrenAuthor(children, owner.documentOwner) ?? owner.enclosingOwner;
+	if (!owner) return;
+	const enclosing = childrenAuthor(children, owner.documentOwner);
+	if (enclosing !== undefined)
+		(owner as { enclosingOwner?: SignalRendererOwnerIdentity }).enclosingOwner = enclosing;
 }
 
 /** The scope a deferred owner frame stands for (deferScopeSignalOwner). */
