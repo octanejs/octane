@@ -296,7 +296,7 @@ import {
 	canInheritAsyncAction,
 	inTransitionRender,
 	transitionActionBatchForUpdate,
-	entangleTransitionBatches,
+	joinEarlierTransition,
 	noteTransitionBatch,
 	noteTransitionBlock,
 	undoWithPausedTransition,
@@ -6459,7 +6459,7 @@ function scheduleDeferredSwap<T>(s: DeferredSlot<T>): void {
 		// A hold of this transition renders the swap again when it retries.
 		const batch = ACTIVE_TRANSITION_ACTION_BATCH!;
 		// A newer value joins the older one's transition, as a second update of one state does.
-		const group = entangleTransitionBatches(s.swap ?? batch, batch);
+		const group = joinEarlierTransition(s.swap, batch);
 		noteTransitionBlock(group, s.block);
 		s.swap = batch;
 		s.swapValue = s.next;

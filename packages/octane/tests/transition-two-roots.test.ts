@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, flushSync, startTransition, type Root } from '../src/index.js';
-import { createScope } from 'octane/signals';
 import { act } from './_helpers.js';
 import {
 	LayoutPart,
@@ -8,6 +7,7 @@ import {
 	SignalPart,
 	StorePart,
 	TwoWaits,
+	createShared$,
 	type Page,
 } from './_fixtures/transition-two-roots.tsrx';
 
@@ -150,14 +150,14 @@ describe('two transitions of one useTransition that wait in one root', () => {
 
 describe('a transition over two roots that also changes what both read', () => {
 	it.each(WAYS)('shows a signal in both at once, with a change by %s', async (how) => {
-		const shared$ = createScope({ scopeKey: 'two-roots' }).signal$('shared', 'old signal');
-		const page = open(SignalPart, { shared$ });
+		const shared = createShared$('two-roots', 'old signal');
+		const page = open(SignalPart, { shared });
 		// Both roots render in one slice.
 		page.page.work = () => {};
 		await act(() => {});
 		await act(() =>
 			page.page.start.A(() => {
-				shared$.set('new signal');
+				shared.set('new signal');
 				page.change('A', how);
 				page.change('B', how);
 			}),
@@ -209,11 +209,11 @@ describe('a transition over two roots that also changes what both read', () => {
 
 describe('a transition that waits while something else updates its root', () => {
 	async function begin() {
-		const visible$ = createScope({ scopeKey: 'waits' }).signal$('visible', true);
+		const visible = createShared$('waits', true);
 		const on = { effect: () => {} };
-		const page = open(LayoutPart, { visible$, effect: () => on.effect() });
+		const page = open(LayoutPart, { visible, effect: () => on.effect() });
 		await act(() => {});
-		const hide = () => visible$.set(false);
+		const hide = () => visible.set(false);
 		return { page, hide, on, count: () => page.page.setState.count('') };
 	}
 

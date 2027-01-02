@@ -921,13 +921,15 @@ export function hasTurns(rendered: boolean): boolean {
 /**
  * Render one waiting transition, with those entangled into it, once nothing else is queued. In one
  * render, the first that stops would drop the others with it. flushSync and act()
- * only take one that has all it waited for (`free`).
+ * only take one that has all it waited for (`free`): a timeout fallback commits before the
+ * transition renders around it.
  */
 export function takeTurns(free: boolean): void {
 	for (const wait of TRANSITION_WAITS ?? []) {
 		if (QUEUE.length !== 0 || TRANSITION_QUEUE.length !== 0 || hasPausedTransitions()) return;
 		// Nothing renders if, for example, the group also waits in another root.
-		if (wait.turn && !(free && needsMore(wait))) renderGroup(rootTransitionBatch(wait.batch));
+		if (wait.turn && !(free && (wait.phase === FALLBACK || needsMore(wait))))
+			renderGroup(rootTransitionBatch(wait.batch));
 	}
 }
 
@@ -1146,7 +1148,7 @@ export function entangleTransitionBatches(
 ): TransitionActionBatch {
 	into = rootTransitionBatch(into);
 	from = rootTransitionBatch(from);
-	if (into === from || into.finished) return from;
+	if (into === from) return into;
 	if (STORE_USED) {
 		if (from.storeWrite === 'explicit') into.storeWrite = 'explicit';
 		forgetStorePeers(from);
@@ -1201,6 +1203,15 @@ export function foldTransitionUpdate(
 	return true;
 }
 
+/** Entangle `batch` into the transition before it in one hook, if that one still goes on. */
+export function joinEarlierTransition(
+	earlier: TransitionActionBatch | null | undefined,
+	batch: TransitionActionBatch,
+): TransitionActionBatch {
+	const ended = !earlier || rootTransitionBatch(earlier).finished;
+	return entangleTransitionBatches(ended ? batch : earlier, batch);
+}
+
 /**
  * An update of `batch` joined the queue of a root. As in React, all transitions of one hook show
  * together there: each of them ends in its one isPending state.
@@ -1211,7 +1222,7 @@ function joinTransition(
 ): TransitionActionBatch {
 	const join = (hook: TransitionHookSlot | null) => {
 		if (hook === null || hook.block.idState.renderOwner !== owner) return;
-		if (hook.last !== null) entangleTransitionBatches(hook.last, batch);
+		joinEarlierTransition(hook.last, batch);
 		hook.last = batch;
 	};
 	join(batch.hook);

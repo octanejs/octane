@@ -1,5 +1,5 @@
 import { use, useLayoutEffect, useState, useSyncExternalStore, useTransition } from 'octane';
-import type { SignalHandle, WritableSignal } from 'octane/signals';
+import { createScope } from 'octane/signals';
 
 /** What a test uses to drive both roots. The keys are the names of the roots. */
 export interface Page {
@@ -79,10 +79,19 @@ export function TwoWaits(props: PartProps) @{
 	</main>
 }
 
+/** A signal that the pages read. */
+export function createShared$<T>(key: string, initial: T) {
+	const scope = createScope({ scopeKey: key });
+	const value$ = scope.signal$('value', initial);
+	return { scope, value$, set: (value: T) => scope.set(value$, value) };
+}
+
+type Shared<T> = ReturnType<typeof createShared$<T>>;
+
 /** Like `Part`, with a signal that both roots read. */
-export function SignalPart(props: PartProps & { shared$: WritableSignal<string> }) @{
+export function SignalPart(props: PartProps & { shared: Shared<string> }) @{
 	<section>
-		<i>{props.shared$.get() as string}</i>
+		<i>{props.shared.scope.get(props.shared.value$) as string}</i>
 		<Part name={props.name} page={props.page} label={props.label} />
 	</section>
 }
@@ -109,13 +118,11 @@ export function StorePart(props: PartProps & { store: Store }) @{
 }
 
 /** One root with a counter. Each count runs `effect` in a layout effect. */
-export function LayoutPart(
-	props: PartProps & { visible$: SignalHandle<boolean>; effect: () => void },
-) @{
+export function LayoutPart(props: PartProps & { visible: Shared<boolean>; effect: () => void }) @{
 	const [label, setLabel] = useState('old');
 	const [count, setCount] = useState(0);
 	const [pending, start] = useTransition();
-	const visible = props.visible$.get();
+	const visible = props.visible.scope.get(props.visible.value$);
 	props.page.setState[props.name] = setLabel;
 	props.page.setState.count = () => setCount((value) => value + 1);
 	props.page.start[props.name] = start;
