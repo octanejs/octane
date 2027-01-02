@@ -68,7 +68,7 @@ import {
 import { isAdoptionControl } from './hydration-presentation.js';
 import { isHostElementOfType } from './host-props.js';
 import { isElementDescriptor, isHostDescriptor, isTextItem } from './elements.js';
-import { refreshBlockForContext } from './component-slots.js';
+import { refreshBlockForContext, singleRootStart } from './component-slots.js';
 import { mapSlot } from './child-slots.js';
 import {
 	frontierSentinel,
@@ -481,28 +481,23 @@ function forBlockImpl<T>(
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 				__profileCount(ProfileCounter.FOR_EMPTY_MOUNT);
 			state.emptyBlock = b;
-			renderBlock(b);
+			// Its root slots insert where its content lands; its bound is the list's.
+			const land = (): void => {
+				if (b.disposed) return;
+				if (sentinel!.parentNode === frag) releaseFrontierSentinel(b, frag!, sentinel!, state.end);
+				b.startMarker = state.start;
+				b.endMarker = state.end;
+			};
+			try {
+				renderBlock(b);
+			} catch (error) {
+				// A branch that waits for data stays mounted: the list removes it by its bound.
+				if (sentinel !== null) land();
+				throw error;
+			}
 			if (sentinel !== null) {
-				if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
-					const emptyFrag = frag!;
-					const emptySentinel = sentinel;
-					TRANSITION_ROOT_DRIVER.defer(
-						() => {
-							if (b.disposed) return;
-							if (emptySentinel.parentNode === emptyFrag)
-								releaseFrontierSentinel(b, emptyFrag, emptySentinel, state.end);
-							b.startMarker = state.start;
-							b.endMarker = state.end;
-						},
-						undefined,
-						b,
-					);
-				} else {
-					// Its root slots insert where its content lands; its bound is the list's.
-					releaseFrontierSentinel(b, frag!, sentinel, state.end);
-					b.startMarker = state.start;
-					b.endMarker = state.end;
-				}
+				if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) TRANSITION_ROOT_DRIVER.defer(land, land, b);
+				else land();
 			}
 		}
 		// Advance the cursor past the whole @for so the next sibling's clone()
@@ -1604,8 +1599,8 @@ export function mountItemsLinear<T>(
 				if (ROOT_SUSPENSE && deferRowSuspension(error)) continue;
 				throw error;
 			}
-			if (HOST_BODY && adoptNode !== null && block.startMarker !== adoptNode)
-				(wraps ??= []).push(block, adoptNode);
+			if (HOST_BODY && adoptNode !== null)
+				(wraps ??= []).push(block, block.startMarker !== adoptNode ? adoptNode : null);
 			oldItems.set(key, block);
 			block.prevSibling = prev;
 			block.nextSibling = null;
@@ -3379,6 +3374,8 @@ function mountItem<T>(
 		block.forSlot = forSlot;
 		block.key = key;
 		block.itemIndex = index;
+		const sliced = !detached && TRANSITION_ROOT_DRIVER && SLICE_ACTIVE;
+		const before = sliced ? lastBefore(parentNode, anchor) : null;
 		try {
 			renderBlock(block);
 		} catch (error) {
@@ -3397,9 +3394,10 @@ function mountItem<T>(
 		// `__block.parentNode.insertBefore(_root, __block.endMarker)`. Grab it
 		// and promote it to start === end. From now on `block.endMarker` is the
 		// actual element (so subsequent body re-renders insert nothing — the
-		// update path mutates the cached _b._el$N refs directly).
+		// update path mutates the cached _b._el$N refs directly). A branch that a
+		// later slice still has to fill leaves a pair of comments instead.
 		const root = (anchor === null ? parentNode.lastChild : anchor.previousSibling)!;
-		block.startMarker = root;
+		block.startMarker = sliced ? singleRootStart(before, root) : root;
 		block.endMarker = root;
 		return block;
 	}

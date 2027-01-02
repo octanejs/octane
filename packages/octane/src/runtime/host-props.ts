@@ -79,7 +79,7 @@ import {
 } from './render.js';
 import { setEventHandler } from './hydration-presentation.js';
 import { noteDeoptRef, markInputCheckedness } from './deopt.js';
-import { journalBag } from './commit.js';
+import { journalBag, journalObjectOnce } from './commit.js';
 import { getFirstChild, coerceText } from './templates.js';
 import { setFormAction, setFormActionAttribute } from './actions.js';
 import {
@@ -352,12 +352,18 @@ export function setScriptText(el: Element, value: any): void {
 	el.textContent = raw;
 }
 
+/** An element's raw HTML write in this render, in case its children have to leave first or return. */
+const DANGER_HTML_WRITE = '__oct_dangerWrite';
+/** The render in which raw HTML gives way to children. */
+export const DANGER_HTML_LEAVES = '__oct_dangerLeaves';
+type HTMLWrite = [el: Element | null, html: string, overChildren: boolean];
+
 /**
  * React-compatible `dangerouslySetInnerHTML`. Hydration keeps an adopted
  * element's server content (HydrationCapability.adoptHTML) and accepts it as
  * the client's HTML, so only a changed string rewrites it, as in React 19.3.
  */
-export function setHTML(el: Element, value: any): void {
+export function setHTML(el: Element, value: any, overChildren = false): void {
 	const next = value == null ? '' : String(value);
 	const html = typeof value === 'object' ? trustedOr(value, next) : next;
 	const host = el as any;
@@ -381,13 +387,19 @@ export function setHTML(el: Element, value: any): void {
 	// dropped one leaves the committed nodes, and any input in them, untouched.
 	const transaction = ROOT_RENDER_TRANSACTION === null ? null : pendingWrites(CURRENT_BLOCK);
 	if (transaction !== null) {
+		const write: HTMLWrite = [el, html, overChildren];
 		journalBag();
-		transaction.ops.push(commitHTML, [el, html]);
+		journalRootProperty(el, DANGER_HTML_WRITE, host[DANGER_HTML_WRITE]);
+		host[DANGER_HTML_WRITE] = write;
+		transaction.ops.push(commitHTML, write);
 	} else el.innerHTML = html;
 }
 
-function commitHTML(write: [Element, string]): void {
-	write[0].innerHTML = write[1];
+function commitHTML(write: HTMLWrite): void {
+	const host = write[0] as any;
+	if (host === null) return;
+	host[DANGER_HTML_WRITE] = undefined;
+	host.innerHTML = write[1];
 }
 
 function commitScriptText(write: [Element, string]): void {
@@ -422,8 +434,13 @@ export function setDangerouslySetInnerHTML(el: Element, value: any): void {
 		// erase ordinary children. Transitioning away from an active writer clears
 		// the raw content it owned.
 		if (wasActive) {
-			setHTML(el, null);
 			const host = el as any;
+			const write: HTMLWrite | undefined = host[DANGER_HTML_WRITE];
+			if (write?.[0] && write[2]) {
+				// Only an earlier pass of this render had raw HTML: nothing to clear.
+				journalObjectOnce(write);
+				write[0] = null;
+			} else setHTML(el, null);
 			// Ordinary children can now replace the cached empty HTML.
 			if (host[DANGER_HTML_VALUE] !== undefined) {
 				journalRootProperty(el, DANGER_HTML_VALUE, host[DANGER_HTML_VALUE]);
@@ -444,7 +461,62 @@ export function setDangerouslySetInnerHTML(el: Element, value: any): void {
 	}
 	(el as any)[DANGER_HTML_ACTIVE] = true;
 	if (!DANGER_HTML_EVER_ACTIVE) markDangerHtmlEverActive();
-	setHTML(el, value.__html);
+	setHTML(el, value.__html, !wasActive);
+}
+
+/**
+ * Raw HTML has just taken a host over from its children. `unmount` queues their
+ * removal, and the raw HTML's own write moves behind it: cleanups still find the
+ * children in the document, and the removal doesn't meet the new content.
+ */
+export function unmountBeforeHTML(el: Element, unmount: () => void): void {
+	const host = el as any;
+	host[DANGER_HTML_ACTIVE] = false;
+	try {
+		unmount();
+	} finally {
+		host[DANGER_HTML_ACTIVE] = true;
+	}
+	const write: HTMLWrite | undefined = host[DANGER_HTML_WRITE];
+	if (write === undefined) return;
+	ROOT_RENDER_TRANSACTION!.ops.push(
+		commitHTML,
+		(host[DANGER_HTML_WRITE] = [el, write[1], write[2]]),
+	);
+	write[0] = null;
+}
+
+/**
+ * A runtime host's props change after its children, so its raw HTML leaves in an
+ * entry of its own, before theirs. The range of `slot` stays: its children had to
+ * wait in an earlier render.
+ */
+export function leaveRawHtml(el: Element, slot?: { start: Node | null; end: Node | null }): void {
+	const host = el as any;
+	const transaction = ROOT_RENDER_TRANSACTION!;
+	// An earlier pass of this render has queued it.
+	if (host[DANGER_HTML_LEAVES] === transaction) return;
+	journalRootProperty(el, DANGER_HTML_LEAVES, host[DANGER_HTML_LEAVES]);
+	host[DANGER_HTML_LEAVES] = transaction;
+	transaction.ops.push(commitLeave, [el, slot?.start, slot?.end]);
+}
+
+/** Empties the host of all it holds by now: other code may have added or moved nodes. */
+function commitLeave([el, start, end]: [Element, Node | null | undefined, Node | null]): void {
+	const host = el as any;
+	host[DANGER_HTML_LEAVES] = undefined;
+	// A later pass may have taken the raw HTML back.
+	const desc = host.$$deoptOrder?.desc;
+	if (desc == null || desc.props?.dangerouslySetInnerHTML != null) return;
+	host[DANGER_HTML_ACTIVE] = false;
+	host[DANGER_HTML_VALUE] = undefined;
+	let node: ChildNode | null = el.firstChild;
+	while (node !== null) {
+		const stays = node === start;
+		const next: ChildNode | null = (stays ? end! : node).nextSibling;
+		if (!stays) node.remove();
+		node = next;
+	}
 }
 
 /** Resolve source-ordered direct/spread raw-HTML writers and apply only the winner. */
