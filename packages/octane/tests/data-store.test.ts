@@ -1968,6 +1968,56 @@ describe('octane/data store', () => {
 			expect(row.title).toBe('last');
 		});
 
+		it('keeps the last of three edits after a restart, although the receipt of the first comes first', async () => {
+			const persist = durable(memoryStorage());
+			const start = (transport: Parameters<typeof createDataStore>[0]['transport']) => {
+				const store = createDataStore({ persist, transport });
+				onTestFinished(() => void store.dispose());
+				const list = store.read({ ...todos, fresh: Infinity, persist: true });
+				list.subscribe(() => {});
+				return { store, title: () => list.getSnapshot().value?.[0]!.title };
+			};
+			let row = { id: 'a', title: 'a', done: false };
+			const answer = Promise.withResolvers<void>();
+			const sent: string[] = [];
+			const before = start(async ({ kind, input }) => {
+				if (kind === 'read') return { ok: true, value: [row] };
+				const { title } = input as TodoItem;
+				sent.push(title);
+				if (title === 'first') throw new TypeError('Failed to fetch');
+				if (title === 'third') return new Promise(() => {});
+				await answer.promise;
+				row = { ...row, title };
+				return { ok: true, value: row };
+			});
+			await vi.waitFor(() => expect(before.title()).toBe('a'));
+			const edit = (title: string) => before.store.write(renameTodo, { id: 'a', title });
+			const { operationId } = await edit('first').catch((error) => error);
+			const second = edit('second');
+			edit('third').catch(() => {});
+			answer.resolve();
+			await second;
+			await vi.waitFor(() => expect(sent).toContain('third'));
+			await before.store.dispose();
+
+			const asked: string[] = [];
+			const receipt = Promise.withResolvers<DataReply>();
+			const after = start(async ({ kind, name, input }) => {
+				asked.push(name);
+				if (kind === 'read' && name === todos.name) return { ok: true, value: [row] };
+				return (input as { operationId: string }).operationId === operationId
+					? receipt.promise
+					: new Promise(() => {});
+			});
+			await vi.waitFor(() => expect(asked).toContain('receipt'));
+			await vi.waitFor(() => expect(after.title()).toBe('third'));
+			asked.length = 0;
+			receipt.resolve({ ok: true, value: { applied: true } });
+			// The receipt makes the list load again.
+			await vi.waitFor(() => expect(asked).toContain(todos.name));
+			expect(after.title()).toBe('third');
+		});
+
 		it('shows a record that I removed and added again after a restart, although the removal still had no answer', async () => {
 			const restore = write({
 				name: 'todos.restore',

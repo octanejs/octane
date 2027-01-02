@@ -4063,6 +4063,27 @@ describe('octane/data durable writes', () => {
 		expect(remote.log).toEqual([]);
 	});
 
+	it('marks a journaled write as passed where it is, and only until it is settled', async () => {
+		const persisted = createPersistence(
+			cache(memoryStorage(), 'ada'),
+			() => undefined,
+			() => false,
+		);
+		const entry = (id: string, done: boolean) => ({ id, name: setRead.name, raw: { id, done } });
+		for (const id of ['a', 'b']) await persisted.journal(entry(id, true));
+		const before = await persisted.recover();
+		await persisted.journal({ ...entry('a', false), passed: true });
+		await persisted.journal({ ...entry('a', false), passed: true });
+		expect(await persisted.recover()).toEqual(
+			before.map((write) => (write.id === 'a' ? { ...write, passed: true } : write)),
+		);
+		persisted.unjournal('a');
+		await saved();
+		await persisted.journal({ ...entry('a', true), passed: true });
+		expect((await persisted.recover()).map(({ id }) => id)).toEqual(['b']);
+		await persisted.dispose();
+	});
+
 	it('journals only the writes it lists', async () => {
 		const storage = memoryStorage();
 		const first = server(books());

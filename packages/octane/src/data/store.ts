@@ -675,7 +675,7 @@ export interface Operation {
 	/** Whether it has left its tab. */
 	out?: boolean;
 	/** A later write to the record, confirmed before this one had an answer. Counts once the answer is lost. */
-	passedBy?: Operation;
+	passedBy?: Operation | undefined;
 	/** Reads that show the edit, with the copy it replaced. Once confirmed, until a load settles them. */
 	readonly undecided: Map<Entry, ConfirmedCopy>;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
