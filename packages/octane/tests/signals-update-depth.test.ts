@@ -6,6 +6,7 @@ import { deferred } from './_fixtures/signals-async-controls';
 import {
 	CapturedObjectChain,
 	CapturedQueryChain,
+	LoopInWaitingCatch,
 	StalePendingChain,
 	SwitchedPendingChain,
 	SwitchedThrownChain,
@@ -86,6 +87,24 @@ describe('signal-driven render loops', () => {
 			);
 			// No boundary handled it, so the root unmounted rather than freezing.
 			expect(view.container.innerHTML).toBe('');
+		} finally {
+			view.dispose();
+		}
+	});
+
+	it('keeps the explanation if the @catch has to load data first', async () => {
+		const view = setup();
+		const text = deferred<string>();
+		try {
+			await act(() =>
+				view.root.render(LoopInWaitingCatch, { onRender: renderBound(), text: text.promise }),
+			);
+			await act(() => (view.container.querySelector('#tick') as HTMLElement).click());
+			expect(view.container.textContent).not.toContain('Maximum update depth exceeded');
+			await act(() => text.resolve(', details'));
+			expect(view.text('p')).toMatch(
+				/Maximum update depth exceeded.*Signals read by CapturedObjectChain.*, details$/s,
+			);
 		} finally {
 			view.dispose();
 		}

@@ -2217,16 +2217,18 @@ let UPDATE_DEPTH_CAUSES: WeakMap<
 
 export function maximumUpdateDepthError(block?: Block): Error {
 	const rare = block?.rare;
-	// Error ignores options that aren't an object, such as a plain `true`.
-	const error = new MaximumUpdateDepthError(
-		formatClientError(1),
-		rare?.updateError as ErrorOptions,
-	);
+	const held = rare?.updateError;
+	const error =
+		held instanceof MaximumUpdateDepthError
+			? held
+			: // Error ignores options that aren't an object, such as a plain `true`.
+				new MaximumUpdateDepthError(formatClientError(1), held as ErrorOptions);
 	if (rare) {
-		// A render that is dropped hasn't shown this error.
-		journalRootProperty(rare, 'updateError', rare.updateError);
+		// A render that is dropped hasn't shown this error: the next one throws it again.
+		journalRootProperty(rare, 'updateError', error);
 		rare.updateError = false;
 	}
+	if (error === held) return error;
 	if ((process.env.NODE_ENV !== 'production' || LAYOUT_SNAPSHOT_DRIVER) && block !== undefined) {
 		const cause = UPDATE_DEPTH_CAUSES?.get(block);
 		if (cause !== undefined) {
