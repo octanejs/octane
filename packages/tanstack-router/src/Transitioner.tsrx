@@ -24,6 +24,7 @@ import { __reportListenerError } from 'octane/internal/client';
 import { getLocationChangeInfo, trimPathRight } from '@tanstack/router-core';
 import type { AnyRouteMatch, AnyRouter } from '@tanstack/router-core';
 import { useStore } from './useStore';
+import { hasSuspense } from './utils';
 
 declare const __OCTANE_TANSTACK_ROUTER_TRANSITIONS__: boolean;
 
@@ -38,8 +39,22 @@ function settleOwner(owner: NonNullable<AnyRouter['_rendered']>, rendered: boole
 function installTransitioner(router: AnyRouter) {
 	const acknowledgement = (router._rendered ??= []);
 	const previous = router.startTransition;
-	const owned: AnyRouter['startTransition'] = (fn, expected) =>
-		new Promise<boolean>((resolve) => {
+	const owned: AnyRouter['startTransition'] = (fn, expected) => {
+		// A server-rendered root without a boundary of its own has nowhere to show a
+		// pending state, so the page keeps the matches it shows. Upstream publishes the
+		// offered ones, and a component then fails on the data or context they still lack.
+		const root = expected?.[0];
+		if (
+			router.ssr &&
+			root?.status === 'pending' &&
+			!hasSuspense(
+				router,
+				router.routesById[root.routeId],
+				root.ssr === false || root.ssr === 'data-only',
+			)
+		)
+			return Promise.resolve(false);
+		return new Promise<boolean>((resolve) => {
 			settleOwner(acknowledgement, false);
 			acknowledgement[0] = expected;
 			acknowledgement[1] = resolve;
@@ -57,6 +72,7 @@ function installTransitioner(router: AnyRouter) {
 				}
 			} else startTransition(fn);
 		});
+	};
 	router.startTransition = owned;
 	return () => {
 		if (router.startTransition === owned) {

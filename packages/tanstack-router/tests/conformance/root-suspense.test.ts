@@ -1,7 +1,8 @@
 import { act } from 'octane';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '../_helpers';
 import {
+	makePagedRouter,
 	makeRootRouter,
 	PreconfiguredRouterProvider,
 	RouterProvider,
@@ -10,9 +11,15 @@ import {
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
-	const promise = new Promise<T>((done) => (resolve = done));
-	return { promise, resolve };
+	let reject!: (error: Error) => void;
+	const promise = new Promise<T>((done, fail) => {
+		resolve = done;
+		reject = fail;
+	});
+	return { promise, resolve, reject };
 }
+
+afterEach(() => void vi.restoreAllMocks());
 
 // Per react-router's Matches.tsx and Match.tsx: who shows the pending UI of the root route.
 describe.each([
@@ -77,7 +84,7 @@ describe.each([
 
 		let loaded!: Promise<void>;
 		await act(() => void (loaded = router.invalidate({ forcePending: true })));
-		expect(router.state.matches[0].status).toBe('pending');
+		expect(router.state.isLoading).toBe(true);
 		expect(view.findAll('.pending')).toHaveLength(0);
 		expect(view.find('.home')).toBe(home);
 
@@ -89,4 +96,85 @@ describe.each([
 		expect(view.find('.home')).toBe(home);
 		view.unmount();
 	});
+
+	// React's router renders a root without a shell before its data or its context is
+	// there, and the component then fails on it. Here the page stays and can be used.
+	describe.each([{ shell: true }, { shell: false }])(
+		'whose component needs what it loads (shell: $shell)',
+		({ shell }) => {
+			const clicks = shell ? 1 : 2;
+			async function open(work: 'loader' | 'beforeLoad' = 'loader') {
+				let answer = deferred<{ title: string }>();
+				answer.resolve({ title: 'one' });
+				const router = makePagedRouter({ compiled, shell, work, load: () => answer.promise });
+				await router.load();
+				router.ssr = { manifest: undefined };
+				vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+				const view = mount(provider as any, { router });
+				const title = view.find('.title') as HTMLElement;
+				await act(() => view.click('.title'));
+				expect(title.textContent).toBe('one, 1');
+				return {
+					router,
+					title,
+					view,
+					go: (page: number) => router.navigate({ to: '/', search: { page } } as any),
+					/** Start `work`, which takes until `settle`, and look at the page meanwhile. */
+					async wait(work: () => Promise<void>) {
+						answer = deferred();
+						let done!: Promise<void>;
+						await act(() => void (done = work()));
+						expect(router.state.isLoading).toBe(true);
+						expect(view.findAll('.pending')).toHaveLength(shell ? 1 : 0);
+						if (!shell) await act(() => view.click('.title'));
+						expect(view.findAll('.failed')).toHaveLength(0);
+						expect(view.find('.title')).toBe(title);
+						expect(title.textContent).toBe(`one, ${clicks}`);
+						expect(title.style.display).toBe(shell ? 'none' : '');
+						return (settle: (current: typeof answer) => void) =>
+							act(async () => {
+								settle(answer);
+								await done;
+							});
+					},
+				};
+			}
+
+			it('waits for the data of another address, and goes back at once', async () => {
+				const { go, title, view, wait } = await open();
+				const end = await wait(() => go(2));
+				await end((answer) => answer.resolve({ title: 'two' }));
+				expect(view.find('.title')).toBe(title);
+				expect(title.textContent).toBe(`two, ${clicks}`);
+				expect(title.style.display).toBe('');
+				expect(view.findAll('.pending')).toHaveLength(0);
+
+				await act(() => go(1));
+				expect(view.find('.title')).toBe(title);
+				expect(title.textContent).toBe(`one, ${clicks}`);
+				expect(view.findAll('.pending')).toHaveLength(0);
+				view.unmount();
+			});
+
+			it('shows the error when the data of another address fails', async () => {
+				const { go, view, wait } = await open();
+				const end = await wait(() => go(2));
+				await end((answer) => answer.reject(new Error('no page 2')));
+				expect(view.find('.failed').textContent).toBe('no page 2');
+				expect(view.findAll('.title, .pending')).toHaveLength(0);
+				view.unmount();
+			});
+
+			it.each(['loader', 'beforeLoad'] as const)('waits while its %s runs again', async (work) => {
+				const { router, title, view, wait } = await open(work);
+				const end = await wait(() => router.invalidate({ forcePending: true }));
+				await end((answer) => answer.resolve({ title: 'new' }));
+				expect(view.find('.title')).toBe(title);
+				expect(title.textContent).toBe(`new, ${clicks}`);
+				expect(title.style.display).toBe('');
+				expect(view.findAll('.pending')).toHaveLength(0);
+				view.unmount();
+			});
+		},
+	);
 });

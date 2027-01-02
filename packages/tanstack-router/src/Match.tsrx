@@ -20,9 +20,10 @@
 import { createElement, Suspense } from 'octane';
 import { isNotFound, rootRouteId } from '@tanstack/router-core';
 import type { NotFoundError, RootRouteOptions } from '@tanstack/router-core';
-import type { ErrorInfo, ErrorRouteComponent } from './route';
+import type { ErrorInfo } from './route';
 import { useStore } from './useStore';
 import { useRouter, matchContext as MatchContext } from './context';
+import { hasSuspense } from './utils';
 import { Outlet } from './Outlet.tsrx';
 import { RouteNotFound } from './RouteNotFound.tsrx';
 import { CatchBoundary, ErrorComponent } from './CatchBoundary.tsrx';
@@ -57,14 +58,7 @@ export function Match(props: { routeId: string }) @{
 	const resolvedNoSsr = matchState.ssr === false || matchState.ssr === 'data-only';
 
 	// Boundary presence, per upstream MatchView.
-	const suspenseSignal =
-		route.options.wrapInSuspense ??
-		PendingComponent ??
-		(routeErrorComponent as ErrorRouteComponent | undefined)?.preload;
-	const SuspenseWrap =
-		canWrapInSuspense(route, resolvedNoSsr) && (suspenseSignal || resolvedNoSsr)
-			? Suspense
-			: SafeFragment;
+	const SuspenseWrap = hasSuspense(router, route, resolvedNoSsr) ? Suspense : SafeFragment;
 	const CatchWrap = routeErrorComponent ? CatchBoundary : SafeFragment;
 	const NotFoundWrap = routeNotFoundComponent ? CatchNotFound : SafeFragment;
 	const ShellComponent = route.isRoot
@@ -119,12 +113,6 @@ export function Match(props: { routeId: string }) @{
 	</ShellComponent>
 }
 
-// The root route may render the document itself, so it only gets a Suspense boundary of
-// its own inside an explicit shell, when it opts in, or when it skips the server.
-function canWrapInSuspense(route: any, noSsr: boolean) {
-	return !route.isRoot || route.options.shellComponent || route.options.wrapInSuspense || noSsr;
-}
-
 function MatchInner(props: { routeId: string }) {
 	const router = useRouter();
 	const matchStore = router.stores.getMatchStore(props.routeId);
@@ -161,9 +149,6 @@ function MatchInner(props: { routeId: string }) {
 		// visible Suspense fallback — two pending elements. React's <ClientOnly>
 		// swaps fallback→children, so upstream can always throw.
 		const resolvedNoSsr = match.ssr === false || match.ssr === 'data-only';
-		// Pending UI in place of a root that renders the document would remove <html>.
-		// The match of a server-rendered page keeps its data, so it stays as it is.
-		if (router.ssr && !canWrapInSuspense(route, resolvedNoSsr)) return out;
 		const tx = (router as any)._tx;
 		if (tx && !resolvedNoSsr) throw tx[5];
 		return pendingElementFor(router, route);
