@@ -291,11 +291,16 @@ export function invokeRootErrorHandler(handler: (error: unknown) => void, err: u
 	}
 }
 
-/** Report a boundary-claimed error to the owning root's onCaughtError. False if there is none. */
+/**
+ * Report a boundary-claimed error to the owning root's onCaughtError. False if there is none.
+ * A `render` can throw it again, so it only counts with its @catch. Every other error
+ * happens once: it's reported even if a reset takes the @catch away before it shows.
+ */
 export function registeredReportCaughtError(
 	block: Block | null,
 	err: unknown,
 	caught?: ReturnType<TryHandler>,
+	render?: boolean,
 ): boolean {
 	const h = rootErrorHandlersFor(block)?.onCaughtError;
 	if (h === undefined || caught === null || caught === false || caught?.disposed) return false;
@@ -308,7 +313,11 @@ export function registeredReportCaughtError(
 			// again, and an abandoned or unmounted catch never reports its old error.
 			const publish = () => {
 				// A cleanup's error can take the place of a waiting @catch. This one still counts then.
-				if (caught.disposed && (!REPLACED_CATCHES.has(caught) || caught.parentBlock!.disposed))
+				if (
+					render &&
+					caught.disposed &&
+					(!REPLACED_CATCHES.has(caught) || caught.parentBlock!.disposed)
+				)
 					return;
 				const stillHidden = findSuspenseHiddenTry(caught);
 				if (stillHidden !== null) {

@@ -341,6 +341,7 @@ import {
 	findCatchPlace,
 	findTryHandler,
 	handleRenderError,
+	markContentSpent,
 } from './suspense.js';
 import {
 	RETAINED_SIGNAL_OWNERS,
@@ -5484,7 +5485,7 @@ export function reportEffectError(
 		// Cleanups bring their handler. They run only once, so their errors can't wait for a hidden
 		// @catch that may never show.
 		const cleanup = !!capturedHandler && !attach;
-		const caught = handler(error, cleanup);
+		const caught = handler(error, undefined, cleanup);
 		if (caught !== false) {
 			reportCaughtError(block, error, cleanup ? undefined : caught);
 			return;
@@ -6431,6 +6432,7 @@ function useTransitionImpl(
 	if (s.error !== undefined) {
 		const error = s.error.value;
 		s.error = undefined;
+		if (CATCH_ARM_ENABLED) markContentSpent(block);
 		throw error;
 	}
 	return [s.isPending, s.start];

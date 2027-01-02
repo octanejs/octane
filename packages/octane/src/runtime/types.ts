@@ -1143,9 +1143,17 @@ export interface TrySlot {
 	next: SlotNext | null;
 }
 
-/** DOM handlers return their own surviving catch block; external bridges return void. */
-/** `late`: the error of a cleanup that ran after its content had left. `false`: nobody can show it. */
-export type TryHandler = (err: any, late?: boolean) => Block | null | void | false;
+/** The kind of render that threw. Without one, the error comes from an effect or a ref. */
+export type FailedMode = 'urgent' | 'transition' | undefined;
+/**
+ * DOM handlers return their own surviving catch block; external bridges return void.
+ * `late`: the error of a cleanup that ran after its content had left. `false`: nobody can show it.
+ */
+export type TryHandler = (
+	err: any,
+	mode?: FailedMode,
+	late?: boolean,
+) => Block | null | void | false;
 
 export interface ActivitySlot {
 	__kind: 'activityBlockSlot';
