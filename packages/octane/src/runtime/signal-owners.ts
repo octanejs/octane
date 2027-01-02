@@ -36,7 +36,6 @@ import { __normalizeBindingStyle } from '../dom-binding-styles.js';
 import { __profileCount, ProfileCounter } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import { BOUNDARY_CLIENT, boundaryIdCount } from '../hydration-protocol.js';
-import { CONTEXT_TAG } from '../runtime-tags.js';
 import type { NativeReadWitness } from '../signals/native-read-collector.js';
 import {
 	nativeReadEnclosingInvocation,
@@ -88,7 +87,7 @@ import {
 	RENDER_PHASE_UPDATE_LIMIT,
 } from './engine.js';
 import { INSERTION, LAYOUT, PASSIVE, blockIsAncestorOf } from './effects.js';
-import { registerHookCleanup } from './hooks.js';
+import { ensureHooks, registerHookCleanup } from './hooks.js';
 import { isSuspenseException } from './use.js';
 import {
 	HYDRATION_THROWN,
@@ -812,53 +811,25 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 						? structuralSignalInstanceKey(scope, signalSite, undefined, false)
 						: rootSignalInstanceKey(ids)),
 			};
-			// Directive arms and inline rows own only the declarations they evaluate,
-			// and retire them on removal. A captured declaration of the enclosing
-			// component still resolves to that component's cell. A nested `@{ … }`
-			// block keeps an instance of its own for its declarations, and a fragment
-			// renderer carries the instance of the scope it renders for (the server
-			// renders it in that scope's owner). Both link to their template the same
-			// way. A renderer, even one inside a block, keeps its parent's key. A block
-			// adds a key segment and links to the scope that rendered it, which for a
-			// lightweight component is its scope rather than the DOM stand-in its
-			// blocks hang off.
-			let parent = scope.parent ?? scope.block.parentBlock;
-			if (
-				instanceKey !== undefined &&
-				parent !== null &&
-				resolveSignalInstanceKey(parent) !== instanceKey
-			)
-				parent =
-					scope.signalInstanceSite === TEMPLATE_INVOCATION_SITE ? scope.signalInstanceParent : null;
-			// A stand-in records the scope its component is registered on.
-			if (parent !== null && !parent.block)
-				parent =
-					(parent as unknown as LiteBlockImpl).signalInstanceParent?.children?.find(
-						(child) => child.scope.block === parent,
-					)?.scope ?? null;
-			// Compiled children instead link to the owner of the template that authored
-			// them (see markChildrenBlock), whichever component renders them. A context
-			// provider renders them inline in its own block and declares nothing
-			// itself, so it links the same way. Only a block has a body; the recorded
-			// owner can be any owner, and only a renderer of this document links.
-			let children: any;
-			if (CHILDREN_SIGNAL_OWNERS_USED) {
-				const body = (scope as Block).body as any;
-				children = (body?.$$kind === CONTEXT_TAG ? (scope as Block).props?.children : body)?.[
-					CHILDREN_SIGNAL_OWNER
-				];
-				// Children marked in a deferred frame recorded its scope (deferredOwnerToken).
-				if (children instanceof ScopeImpl || children instanceof BlockImpl)
-					children = scopeSignalOwner(children);
-			}
-			if (CHILDREN_SIGNAL_OWNERS_USED && children?.documentOwner === documentOwner)
-				identity.enclosingOwner = children;
-			else if (parent !== null)
-				identity.enclosingOwner = scopeSignalOwner(parent) as SignalRendererOwnerIdentity;
 			// A retry owner must not keep an abandoned renderer tree alive. This
 			// existing opaque identity object is also its own facade-state token.
 			identity.instanceOwner = identity;
-			owner = Object.freeze(identity);
+			// Resolving the author below can ask for this owner.
+			scope.signalOwner = owner = identity;
+			// Compiled children instead link to the owner of the template that authored
+			// them (see markChildrenBlock), whichever component renders them. Only a
+			// block has a body; linkAuthoredChildren records children that render
+			// inline in another scope.
+			const author = CHILDREN_SIGNAL_OWNERS_USED
+				? authorOwner(
+						scope.hooks?.get(CHILDREN_SIGNAL_OWNER) ??
+							((scope as Block).body as any)?.[CHILDREN_SIGNAL_OWNER],
+						identity,
+						instanceKey,
+					)
+				: undefined;
+			const enclosing = author ?? parentSignalOwner(scope, instanceKey);
+			if (enclosing !== undefined) identity.enclosingOwner = enclosing;
 		}
 		scope.signalOwner = owner;
 		if (visit !== null) SIGNAL_RETRY_VISIT = visit;
@@ -873,6 +844,99 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 		}
 	}
 	return owner;
+}
+
+/**
+ * The owner that the owner of `scope` links to, unless it renders children of
+ * another template.
+ */
+function parentSignalOwner(
+	scope: Scope,
+	instanceKey: string | undefined,
+): SignalRendererOwnerIdentity | undefined {
+	// Directive arms and inline rows own only the declarations they evaluate,
+	// and retire them on removal. A captured declaration of the enclosing
+	// component still resolves to that component's cell. A nested `@{ … }`
+	// block keeps an instance of its own for its declarations, and a fragment
+	// renderer carries the instance of the scope it renders for (the server
+	// renders it in that scope's owner). Both link to their template the same
+	// way. A renderer, even one inside a block, keeps its parent's key. A block
+	// adds a key segment and links to the scope that rendered it, which for a
+	// lightweight component is its scope rather than the DOM stand-in its
+	// blocks hang off.
+	let parent = scope.parent ?? scope.block.parentBlock;
+	if (
+		instanceKey !== undefined &&
+		parent !== null &&
+		resolveSignalInstanceKey(parent) !== instanceKey
+	)
+		parent =
+			scope.signalInstanceSite === TEMPLATE_INVOCATION_SITE ? scope.signalInstanceParent : null;
+	// A stand-in records the scope its component is registered on.
+	if (parent !== null && !parent.block)
+		parent =
+			(parent as unknown as LiteBlockImpl).signalInstanceParent?.children?.find(
+				(child) => child.scope.block === parent,
+			)?.scope ?? null;
+	return scopeSignalOwner(parent) as SignalRendererOwnerIdentity | undefined;
+}
+
+/**
+ * The owner that `owner` links to for children of `author`. That can be any
+ * owner, and only a renderer of this document links. An author below `owner`
+ * has no link to offer: an arm or a row links to `owner` already, and a
+ * component leaves with the children that these replace. `instanceKey` is the
+ * key of an `owner` that has one of its own.
+ */
+function authorOwner(
+	author: any,
+	owner: SignalRendererOwnerIdentity,
+	instanceKey: string | undefined,
+): SignalRendererOwnerIdentity | undefined {
+	// Children marked in a deferred frame recorded its scope (deferredOwnerToken).
+	if (author instanceof ScopeImpl || author instanceof BlockImpl) author = scopeSignalOwner(author);
+	if (author?.documentOwner !== owner.documentOwner) return undefined;
+	// A component's key starts with the key of the component around it.
+	if (instanceKey !== undefined && author.instanceKey.startsWith(instanceKey)) return undefined;
+	for (let link = author; link; link = link.enclosingOwner) if (link === owner) return undefined;
+	return author;
+}
+
+/**
+ * A context provider or an inline Hydrate boundary renders its children in its
+ * own scope and declares nothing itself, so its owner links to their author's.
+ * Returned JSX evaluates `props.children` when it is read, so the owner must not
+ * read it to find that author: the renderer records the children's author.
+ * A signal read during that evaluation has created the scope's owner already.
+ */
+export function linkAuthoredChildren(scope: Scope, children: any): void {
+	const author = children[CHILDREN_SIGNAL_OWNER] ?? undefined;
+	const previous = scope.hooks?.get(CHILDREN_SIGNAL_OWNER);
+	if (author === previous) return;
+	// Children written directly in the ones this scope showed before recorded the
+	// scope itself, so the link they need is the one it has.
+	if (
+		author &&
+		(author === scope || author === scope.signalOwner || author === previous?.signalOwner)
+	)
+		return;
+	// An author below this scope leaves the link as it is, so it needs one.
+	const owner = previous && author ? scopeSignalOwner(scope) : scope.signalOwner;
+	// A dropped render leaves the children that stay with their own author.
+	journalUndo(() => ensureHooks(scope).set(CHILDREN_SIGNAL_OWNER, previous));
+	ensureHooks(scope).set(CHILDREN_SIGNAL_OWNER, author);
+	if (!owner) return;
+	const identity = owner as SignalRendererOwnerIdentity & {
+		enclosingOwner?: SignalRendererOwnerIdentity | undefined;
+	};
+	const instanceKey = resolveSignalInstanceKey(scope);
+	// Children without an author belong to the component that renders this scope.
+	const enclosing = author
+		? authorOwner(author, identity, instanceKey)
+		: parentSignalOwner(scope, instanceKey);
+	if (author && enclosing === undefined) return;
+	journalRootProperty(identity, 'enclosingOwner', identity.enclosingOwner);
+	identity.enclosingOwner = enclosing;
 }
 
 /** The scope a deferred owner frame stands for (deferScopeSignalOwner). */

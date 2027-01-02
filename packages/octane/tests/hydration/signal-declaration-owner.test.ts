@@ -218,6 +218,12 @@ async function mountClient(
 		flush: () => client.act(() => clock.advance(0)),
 		update: (next: Record<string, unknown>) =>
 			client.flushSync(() => root.render(module.App, { ...PROPS, load, ...props, ...next })),
+		transition: (next: Record<string, unknown>) =>
+			client.act(() =>
+				client.startTransition(() =>
+					root.render(module.App, { ...PROPS, load, ...props, ...next }),
+				),
+			),
 		unmount: () => {
 			root.unmount();
 			scope?.dispose();
@@ -1496,6 +1502,396 @@ export function App(props) @{
 			expect(kept!()).toBe(2);
 			view.unmount();
 			expect(() => kept!()).toThrow(view.signals.ScopeDisposedError);
+		},
+	);
+});
+
+// Returned JSX evaluates `{total$.get()}` where the component around it renders
+// its children. A context provider and an inline Hydrate boundary do that in
+// their own scope, whose owner the read asks for while it is being evaluated.
+// The chain of owners is only kept on a page with a template's children, as in Side.
+describe('signals read directly in the children of returned JSX', () => {
+	function returnedSource(markup: string): string {
+		return `import { createContext, Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import { query$, signal$ } from 'octane/signals';
+const Theme = createContext('none');
+const total$ = signal$(3);
+const readTotal$ = () => total$.get();
+function Panel(props) @{ <b>{props.children}</b> }
+function Side() @{ <Panel><i>side</i></Panel> }
+function Inner(props) {
+ return <Theme value="inner">{props.children}</Theme>;
+}
+function Gate(props) {
+ return <section><Theme value="gate">{total$.get() > 0 && props.children}</Theme></section>;
+}
+function HydrateGate(props) {
+ return <section><Hydrate when={load()} split={false}>{total$.get() > 0 && props.children}</Hydrate></section>;
+}
+export function App(props) ${markup}`;
+	}
+	const page = (markup: string) =>
+		returnedSource(
+			`{ return <main><Side /><output>${markup}</output><button onClick={() => total$.set(total$.get() + 1)}>add</button></main>; }`,
+		);
+
+	const PLACES = {
+		'a provider': '<Theme value="a">{total$.get()}</Theme>',
+		'a provider, through a function': '<Theme value="a">{readTotal$()}</Theme>',
+		'a provider in a condition': '{props.show ? <Theme value="a">{total$.get()}</Theme> : null}',
+		'two providers': '<Theme value="a"><Theme value="b">{total$.get()}</Theme></Theme>',
+		'a component that renders a provider': '<Inner>{total$.get()}</Inner>',
+		'an inline Hydrate boundary': '<Hydrate when={load()} split={false}>{total$.get()}</Hydrate>',
+	};
+	const PLACE_CASES = MODES.flatMap((mode) =>
+		Object.entries(PLACES).map(([place, markup]) => ({ place, markup, ...mode })),
+	);
+
+	it.each(PLACE_CASES)(
+		'shows and updates one below $place ($name)',
+		async ({ markup, ...mode }) => {
+			const view = await mountClient(page(markup), mode);
+			try {
+				await view.flush();
+				expect(view.texts()).toEqual(['3']);
+				view.click('button');
+				expect(view.texts()).toEqual(['4']);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
+
+	it.each(PLACE_CASES)('hydrates one below $place ($name)', async ({ markup, ...mode }) => {
+		vi.resetModules();
+		const server = await import('../../src/runtime.server.js');
+		const client = await import('../../src/runtime.js');
+		const signals = await import('../../src/signals/index.js');
+		const { loadCompiledFixtureSource } = await import('../_server-fixture.js');
+		const fixture = (target: 'client' | 'server') =>
+			loadCompiledFixtureSource(page(markup), {
+				id: '/src/signal-declaration-owner.tsrx',
+				mode: target,
+				compileOptions: { dev: mode.dev, strong: mode.strong, hmr: false },
+				runtimeModules: { 'octane/signals': signals },
+			});
+		const container = document.createElement('div');
+		container.innerHTML = server.renderToString(fixture('server').App, PROPS).html;
+		const output = container.querySelector('output')!;
+		const shown = () => {
+			const copy = output.cloneNode(true) as Element;
+			copy.querySelector('script')?.remove(); // the signal's value for the browser
+			return copy.textContent;
+		};
+		expect(shown()).toBe('3');
+		const errors: unknown[] = [];
+		const onError = (error: unknown) => errors.push(error);
+		const options = { onRecoverableError: onError, onUncaughtError: onError };
+		const root = client.hydrateRoot(container, fixture('client').App, PROPS, options);
+		try {
+			await client.act(() => {});
+			expect(errors).toEqual([]);
+			expect(container.querySelector('output')).toBe(output);
+			expect(shown()).toBe('3');
+			client.flushSync(() => container.querySelector('button')!.click());
+			expect(shown()).toBe('4');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	// The read creates the owner of the scope before the children arrive, which
+	// belong to the template of the component that passes them.
+	it.each(MODES.flatMap((mode) => ['Gate', 'HydrateGate'].map((gate) => ({ gate, ...mode }))))(
+		'starts one query read in the children that $gate passes on ($name)',
+		async ({ gate, ...mode }) => {
+			const view = await mountClient(
+				returnedSource(`@{
+ const record$ = query$(() => 'record', props.load);
+ const state = record$.snapshot();
+ @try { <${gate}><output>{record$.get() as string}</output></${gate}> } @pending { <i>waiting</i> }
+}`),
+				mode,
+			);
+			try {
+				expect(view.requests).toHaveLength(1);
+				await view.settle('ready');
+				expect(view.texts()).toEqual(['ready']);
+				expect(view.requests).toHaveLength(1);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
+
+	// A handle from a prop belongs to the component whose template uses it: Page
+	// for its own children, App for the children it gives to Page.
+	it.each(MODES)(
+		'writes the signal of the children on the page while others wait to replace them ($name)',
+		async (mode) => {
+			const view = await mountClient(
+				`import { createContext, use } from 'octane';
+import { signal$ } from 'octane/signals';
+const Theme = createContext('none');
+function Tabs(props) {
+ return <Theme value="a">{props.next ? props.other : props.children}</Theme>;
+}
+function Wait(props) @{ const value = use(props.next); <i>{value as string}</i> }
+function Page(props) @{
+ <Tabs next={props.next} other={props.children}>
+  <b>page</b>
+  @if (props.show) {
+   <button onClick={() => props.count$.set(props.count$.get() + 1)}><output>{props.count$.get() as string}</output></button>
+  }
+ </Tabs>
+}
+export function App(props) @{
+ const count$ = signal$(3);
+ @try {
+  <section>
+   <Page next={props.next} show={props.show} count$={count$}><b>app</b>@if (props.hide) { <i>app</i> }</Page>
+   @if (props.next) { <Wait next={props.next} /> }
+  </section>
+ } @pending { <i>waiting</i> }
+}`,
+				mode,
+			);
+			try {
+				view.click('button');
+				expect(view.texts()).toEqual(['4']);
+				await view.transition({ next: new Promise(() => {}) });
+				expect(view.texts()).toEqual(['4']);
+				view.click('button');
+				expect(view.texts()).toEqual(['5']);
+				view.update({});
+				view.click('button');
+				expect(view.texts()).toEqual(['6']);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
+
+	// The panel's children are written below the provider that then shows them,
+	// so their author already belongs to the provider's children.
+	it.each(MODES.flatMap((mode) => [[], ['first']].map((items) => ({ items, ...mode }))))(
+		'updates one in a part of the children that the provider shows alone, after $items ($name)',
+		async ({ items, ...mode }) => {
+			const shown = { items };
+			const view = await mountClient(
+				`import { createContext, useState } from 'octane';
+import { signal$ } from 'octane/signals';
+const Theme = createContext('none');
+function Panel(props) @{
+ <section><button class="alone" onClick={() => props.showAlone(() => props.children)}>alone</button>{props.children}</section>
+}
+function Frame(props) {
+ return <Theme value="a">{props.alone ?? props.children}</Theme>;
+}
+export function App(props) @{
+ const count$ = signal$(3);
+ const [alone, setAlone] = useState(null);
+ <main>
+  <Frame alone={alone}>
+   @for (const row of ['one', 'two']; key row) {
+    <Panel showAlone={setAlone}>
+     @for (const item of props.shown.items; key item) { <output>{count$.get() as string}</output> }
+    </Panel>
+   }
+  </Frame>
+  <button class="add" onClick={() => count$.set(count$.get() + 1)}>add</button>
+ </main>
+}`,
+				mode,
+				{ shown },
+			);
+			try {
+				expect(view.texts()).toEqual([...items, ...items].map(() => '3'));
+				view.click('.alone');
+				shown.items = ['second', 'third'];
+				view.update({});
+				expect(view.texts()).toEqual(['3', '3']);
+				view.click('.add');
+				expect(view.texts()).toEqual(['4', '4']);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
+
+	// A component passed as children reads for itself, as in the first render,
+	// whichever template wrote the children before it.
+	it.each(
+		MODES.flatMap((mode) =>
+			[
+				'<Theme value="a">CHILDREN</Theme>',
+				'<Hydrate when={load()} split={false}>CHILDREN</Hydrate>',
+			].flatMap((frame) => [false, true].map((reads) => ({ frame, reads, ...mode }))),
+		),
+	)(
+		'reads one in a component that replaces the children of $frame, read before: $reads ($name)',
+		async ({ frame, reads, ...mode }) => {
+			const source = `import { createContext, Hydrate, use } from 'octane';
+import { load } from 'octane/hydration';
+import { signal$ } from 'octane/signals';
+const Shared = createContext(null);
+const Theme = createContext('none');
+function Own() @{
+ const count$ = use(Shared);
+ <output>{count$.get() as string}</output>
+}
+function Tabs(props) {
+ return <Shared value={props.count$}>${frame.replace('CHILDREN', '{props.own ? Own : props.children}')}</Shared>;
+}
+export function App(props) @{
+ const count$ = signal$(3);
+ <main>
+  <Tabs own={props.own} count$={count$}><output>{(props.reads ? count$.get() : 'app') as string}</output></Tabs>
+  <button onClick={() => count$.set(count$.get() + 1)}>add</button>
+ </main>
+}`;
+			const shown = async (own: boolean) => {
+				const view = await mountClient(source, mode, { own, reads });
+				try {
+					view.update({ own: true, reads });
+					const before = view.texts();
+					view.click('button');
+					return [before, view.texts()];
+				} finally {
+					view.unmount();
+				}
+			};
+			const first = await shown(true);
+			expect(await shown(false)).toEqual(first);
+		},
+	);
+
+	// The writer leaves with the children that its own ones replace.
+	it.each(MODES.flatMap((mode) => [false, true].map((reads) => ({ reads, ...mode }))))(
+		'updates one in the children of a component that the provider around it shows alone, read before: $reads ($name)',
+		async ({ reads, ...mode }) => {
+			const view = await mountClient(
+				`import { createContext, useState } from 'octane';
+import { signal$ } from 'octane/signals';
+const Theme = createContext('none');
+function Show(props) @{ <i>{props.label as string}</i> }
+function Panel(props) @{
+ <button class="alone" onClick={() => props.showAlone(() => props.children)}>alone</button>
+}
+function Writer(props) @{
+ const label$ = signal$('writer');
+ <Panel showAlone={props.showAlone}>
+  <output>{props.count$.get() as string}</output>
+  <Show label="shown" />
+ </Panel>
+}
+function Frame(props) {
+ return <Theme value="a">{props.alone ?? props.children}</Theme>;
+}
+export function App(props) @{
+ const count$ = signal$(3);
+ const [alone, setAlone] = useState(null);
+ <main>
+  <Frame alone={alone}>
+   <output>{(props.reads ? count$.get() : 'app') as string}</output>
+   <Writer showAlone={setAlone} count$={count$} />
+  </Frame>
+  <button class="add" onClick={() => count$.set(count$.get() + 1)}>add</button>
+ </main>
+}`,
+				mode,
+				{ reads },
+			);
+			try {
+				view.click('.alone');
+				expect(view.texts()).toEqual(['3']);
+				view.click('.add');
+				expect(view.texts()).toEqual(['4']);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
+
+	// A page that stands beside the provider, in the same component, isn't below it.
+	it.each(
+		MODES.flatMap((mode) =>
+			Object.entries({
+				'a provider in returned JSX': `function Layout(props) {
+ return <main>{props.page ? <Page key={props.page} show={props.show} /> : null}<Theme value="a">{props.header ?? props.children}</Theme></main>;
+}`,
+				'a compiled context': `function Layout(props) @{
+ <main>
+  @if (props.page) { <Page key={props.page} show={props.show} /> }
+  <CompiledContext context={Made} value="a" children={props.header ?? props.children} />
+ </main>
+}`,
+				'an inline <Hydrate>': `function Layout(props) {
+ return <main>{props.page ? <Page key={props.page} show={props.show} /> : null}<Hydrate when={load()} split={false}>{props.header ?? props.children}</Hydrate></main>;
+}`,
+			}).flatMap(([frame, layout]) =>
+				[false, true].map((reads) => ({ frame, layout, reads, ...mode })),
+			),
+		),
+	)(
+		'updates one in the children that a page beside $frame shows there, read before: $reads ($name)',
+		async ({ layout, reads, ...mode }) => {
+			const view = await mountClient(
+				`import { CompiledContext, createCompiledContext, createContext, Hydrate, useState } from 'octane';
+import { load } from 'octane/hydration';
+import { signal$ } from 'octane/signals';
+import { useHeader } from './header';
+const Theme = createContext('none');
+const Made = createCompiledContext('none');
+function Header(props) @{
+ useHeader(props.show, props.children);
+ <i>header</i>
+}
+function Page(props) @{
+ const count$ = signal$(10);
+ <section>
+  <Header show={props.show}><output>{count$.get() as string}</output></Header>
+  <button class="page" onClick={() => count$.set(count$.get() + 1)}>add</button>
+ </section>
+}
+${layout}
+export function App(props) @{
+ const count$ = signal$(3);
+ const [header, show] = useState(null);
+ <div>
+  <Layout page={props.page} header={header} show={show}>
+   <output>{(props.reads ? count$.get() : 'app') as string}</output>
+  </Layout>
+  <button class="app" onClick={() => count$.set(count$.get() + 1)}>add</button>
+ </div>
+}`,
+				mode,
+				{ reads, page: 'first' },
+				{
+					'./header': `import { useLayoutEffect } from 'octane';
+export function useHeader(show, children) {
+ useLayoutEffect(() => {
+  show(() => children);
+  return () => show(null);
+ }, []);
+}`,
+				},
+			);
+			try {
+				for (const page of ['first', 'second']) {
+					view.update({ page });
+					expect(view.texts()).toEqual(['10']);
+					view.click('.page');
+					expect(view.texts()).toEqual(['11']);
+				}
+				view.update({ page: null });
+				expect(view.texts()).toEqual([reads ? '3' : 'app']);
+				view.click('.app');
+				expect(view.texts()).toEqual([reads ? '4' : 'app']);
+			} finally {
+				view.unmount();
+			}
 		},
 	);
 });
