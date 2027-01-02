@@ -1220,13 +1220,11 @@ function joinTransition(
 	batch: TransitionActionBatch,
 	owner: RootRenderOwner | undefined,
 ): TransitionActionBatch {
-	const join = (hook: TransitionHookSlot | null) => {
-		if (hook === null || hook.block.idState.renderOwner !== owner) return;
-		joinEarlierTransition(hook.last, batch);
-		hook.last = batch;
-	};
-	join(batch.hook);
-	batch.hooks?.forEach(join);
+	for (const hook of [batch.hook, ...(batch.hooks ?? [])])
+		if (hook?.block.idState.renderOwner === owner) {
+			joinEarlierTransition(hook!.last, batch);
+			hook!.last = batch;
+		}
 	return rootTransitionBatch(batch);
 }
 
