@@ -179,7 +179,7 @@ function WorseNotFoundView(props: NotFoundRouteProps) @{
 /** Two routes that fail while they render, and a home route without a page for an error. */
 export function makeFailingRouter(
 	failure: 'error' | 'not-found',
-	pages: { own?: boolean; root?: boolean },
+	pages: { own?: boolean; root?: boolean; errorPage?: 'own' | 'default' },
 ) {
 	function Fail() {
 		throw failure === 'error' ? new Error('gone') : notFound({ data: 'gone' });
@@ -193,7 +193,7 @@ export function makeFailingRouter(
 		getParentRoute: () => root,
 		path: 'broken',
 		component: Fail,
-		errorComponent: pages.own ? ErrorView : undefined,
+		errorComponent: pages.own || pages.errorPage === 'own' ? ErrorView : undefined,
 		notFoundComponent: pages.own ? NotFoundView : undefined,
 	});
 	const worse = new BaseRoute({
@@ -206,6 +206,7 @@ export function makeFailingRouter(
 	return createRouter({
 		routeTree: root.addChildren([home, broken, worse]),
 		history: createMemoryHistory({ initialEntries: ['/'] }),
+		defaultErrorComponent: pages.errorPage === 'default' ? ErrorView : undefined,
 	});
 }
 

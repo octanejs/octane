@@ -175,7 +175,11 @@ function resolveFailure(error: any, route: any, router: AnyRouter, global: boole
 	const missing = !global && isNotFound(error);
 	if (missing) {
 		// The nearest route with a page for it takes an error that names no route.
-		if (!notFoundComponent) throw error;
+		if (!notFoundComponent) {
+			// A route with an error page names itself, as its boundary does in React.
+			if (errorComponent) error.routeId ??= route.id;
+			throw error;
+		}
 		error.routeId ??= route.id;
 		if (error.routeId !== route.id) throw error;
 	} else {

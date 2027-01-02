@@ -516,6 +516,28 @@ describe('opt-in compiled router rendering', () => {
 		});
 	});
 
+	// As in React's router: the boundary of the error page catches it first.
+	it.each(['own', 'default'] as const)(
+		"keeps a not-found from a parent's page when the route has its %s error page",
+		async (errorPage) => {
+			const router = makeFailingRouter('not-found', { root: true, errorPage });
+			await router.load();
+			const view = mount(CompiledRouterProvider as any, { router });
+			await settle();
+			try {
+				await router.navigate({ to: '/broken' });
+				await settle();
+				expect(view.findAll('.not-found, .route-error')).toHaveLength(0);
+				expect(view.find('strong').textContent).toBe('Something went wrong!');
+				await router.navigate({ to: '/' });
+				await settle();
+				expect(view.find('.go-item').textContent).toBe('Open item');
+			} finally {
+				view.unmount();
+			}
+		},
+	);
+
 	it('passes an error thrown by a route callback to the parent error boundary', async () => {
 		const onCatch = vi.fn(() => {
 			throw new Error('parent owns this');
