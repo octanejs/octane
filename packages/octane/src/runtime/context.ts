@@ -10,7 +10,12 @@ import { getStoreData, type Store } from '../store.js';
 import { owningBlock } from './branches.js';
 import { registerHookCleanup } from './hooks.js';
 import { hydrating, hydrationStarted } from '../hydration-flag.js';
-import { CONTEXT_USED, markContextUsed, SCOPE_CTX_VALUES_USED } from '../capability-flags.js';
+import {
+	CHILDREN_SIGNAL_OWNERS_USED,
+	CONTEXT_USED,
+	markContextUsed,
+	SCOPE_CTX_VALUES_USED,
+} from '../capability-flags.js';
 import { STORE_HYDRATION_USED as STORE_USED } from '../signals/signal-flags.js';
 import { formatClientError } from '../error-codes.client.generated.js';
 import {
@@ -47,6 +52,7 @@ import {
 	endNativeReadScope,
 	beginNativeReadWitness,
 	finishNativeReadWitness,
+	linkAuthoredChildren,
 	replayNativeReadWitness,
 } from './signal-owners.js';
 import { blockSubtreeDisposed } from './refs.js';
@@ -419,6 +425,7 @@ export function openScopeFrontier(scope: Scope, owner: Block, parent: Node): Nod
 export let SHARED_BODY_SCOPE: Scope | null = null;
 
 export function renderSharedBody(body: ComponentBody, props: any, scope: Scope, extra: any): any {
+	if (CHILDREN_SIGNAL_OWNERS_USED) linkAuthoredChildren(scope, body);
 	const previous = SHARED_BODY_SCOPE;
 	SHARED_BODY_SCOPE = scope;
 	try {

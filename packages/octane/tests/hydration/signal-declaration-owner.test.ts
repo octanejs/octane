@@ -1495,3 +1495,123 @@ export function App(props) @{
 		},
 	);
 });
+
+// Returned JSX evaluates `{total$.get()}` where the component around it renders
+// its children. A context provider and an inline Hydrate boundary do that in
+// their own scope, whose owner the read asks for while it is being evaluated.
+// The chain of owners is only kept on a page with a template's children, as in Side.
+describe('signals read directly in the children of returned JSX', () => {
+	function returnedSource(markup: string): string {
+		return `import { createContext, Hydrate } from 'octane';
+import { load } from 'octane/hydration';
+import { query$, signal$ } from 'octane/signals';
+const Theme = createContext('none');
+const total$ = signal$(3);
+const readTotal$ = () => total$.get();
+function Panel(props) @{ <b>{props.children}</b> }
+function Side() @{ <Panel><i>side</i></Panel> }
+function Inner(props) {
+ return <Theme value="inner">{props.children}</Theme>;
+}
+function Gate(props) {
+ return <section><Theme value="gate">{total$.get() > 0 && props.children}</Theme></section>;
+}
+function HydrateGate(props) {
+ return <section><Hydrate when={load()} split={false}>{total$.get() > 0 && props.children}</Hydrate></section>;
+}
+export function App(props) ${markup}`;
+	}
+	const page = (markup: string) =>
+		returnedSource(
+			`{ return <main><Side /><output>${markup}</output><button onClick={() => total$.set(total$.get() + 1)}>add</button></main>; }`,
+		);
+
+	const PLACES = {
+		'a provider': '<Theme value="a">{total$.get()}</Theme>',
+		'a provider, through a function': '<Theme value="a">{readTotal$()}</Theme>',
+		'a provider in a condition': '{props.show ? <Theme value="a">{total$.get()}</Theme> : null}',
+		'two providers': '<Theme value="a"><Theme value="b">{total$.get()}</Theme></Theme>',
+		'a component that renders a provider': '<Inner>{total$.get()}</Inner>',
+		'an inline Hydrate boundary': '<Hydrate when={load()} split={false}>{total$.get()}</Hydrate>',
+	};
+	const PLACE_CASES = MODES.flatMap((mode) =>
+		Object.entries(PLACES).map(([place, markup]) => ({ place, markup, ...mode })),
+	);
+
+	it.each(PLACE_CASES)(
+		'shows and updates one below $place ($name)',
+		async ({ markup, ...mode }) => {
+			const view = await mountClient(page(markup), mode);
+			try {
+				await view.flush();
+				expect(view.texts()).toEqual(['3']);
+				view.click('button');
+				expect(view.texts()).toEqual(['4']);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
+
+	it.each(PLACE_CASES)('hydrates one below $place ($name)', async ({ markup, ...mode }) => {
+		vi.resetModules();
+		const server = await import('../../src/runtime.server.js');
+		const client = await import('../../src/runtime.js');
+		const signals = await import('../../src/signals/index.js');
+		const { loadCompiledFixtureSource } = await import('../_server-fixture.js');
+		const fixture = (target: 'client' | 'server') =>
+			loadCompiledFixtureSource(page(markup), {
+				id: '/src/signal-declaration-owner.tsrx',
+				mode: target,
+				compileOptions: { dev: mode.dev, strong: mode.strong, hmr: false },
+				runtimeModules: { 'octane/signals': signals },
+			});
+		const container = document.createElement('div');
+		container.innerHTML = server.renderToString(fixture('server').App, PROPS).html;
+		const output = container.querySelector('output')!;
+		const shown = () => {
+			const copy = output.cloneNode(true) as Element;
+			copy.querySelector('script')?.remove(); // the signal's value for the browser
+			return copy.textContent;
+		};
+		expect(shown()).toBe('3');
+		const errors: unknown[] = [];
+		const onError = (error: unknown) => errors.push(error);
+		const options = { onRecoverableError: onError, onUncaughtError: onError };
+		const root = client.hydrateRoot(container, fixture('client').App, PROPS, options);
+		try {
+			await client.act(() => {});
+			expect(errors).toEqual([]);
+			expect(container.querySelector('output')).toBe(output);
+			expect(shown()).toBe('3');
+			client.flushSync(() => container.querySelector('button')!.click());
+			expect(shown()).toBe('4');
+		} finally {
+			root.unmount();
+		}
+	});
+
+	// The read creates the owner of the scope before the children arrive, which
+	// belong to the template of the component that passes them.
+	it.each(MODES.flatMap((mode) => ['Gate', 'HydrateGate'].map((gate) => ({ gate, ...mode }))))(
+		'starts one query read in the children that $gate passes on ($name)',
+		async ({ gate, ...mode }) => {
+			const view = await mountClient(
+				returnedSource(`@{
+ const record$ = query$(() => 'record', props.load);
+ const state = record$.snapshot();
+ @try { <${gate}><output>{record$.get() as string}</output></${gate}> } @pending { <i>waiting</i> }
+}`),
+				mode,
+			);
+			try {
+				expect(view.requests).toHaveLength(1);
+				await view.settle('ready');
+				expect(view.texts()).toEqual(['ready']);
+				expect(view.requests).toHaveLength(1);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
+});

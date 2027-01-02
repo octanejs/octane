@@ -50,7 +50,7 @@ import type {
 	HydrateSlot,
 	TrySlot,
 } from './types.js';
-import { scopeSignalOwner, renderBlock } from './signal-owners.js';
+import { linkAuthoredChildren, scopeSignalOwner, renderBlock } from './signal-owners.js';
 import { journalRootProperty, scheduleRender } from './engine.js';
 import { useEffect, useId } from './hooks.js';
 import {
@@ -92,7 +92,11 @@ import {
 } from './commit.js';
 import { getFirstChild, getNextSibling, DeferredHydrationSuspension } from './templates.js';
 import { ensureHydrationSlots, ROOT_RENDER_ROLLBACK } from './drivers.js';
-import { enableHydrateDiscardTracking, markChildrenSignalOwnersUsed } from '../capability-flags.js';
+import {
+	CHILDREN_SIGNAL_OWNERS_USED,
+	enableHydrateDiscardTracking,
+	markChildrenSignalOwnersUsed,
+} from '../capability-flags.js';
 import { HYDRATE_SUSPENSE_DRIVER } from '../hydrate-suspense-driver.js';
 import { ROOT_SUSPENSE, rollbackEntry, rollbackOnlyEntry } from '../rollback-flag.js';
 
@@ -382,6 +386,13 @@ function resolveHydrateStrategy(state: HydrateSlot): HydrationStrategy {
 	return strategy;
 }
 
+// Inline children render in the boundary's try body but belong to the template
+// that authored them (see markChildrenBlock).
+function renderInlineHydrateChildren(body: ComponentBody, scope: Scope, extra: unknown): void {
+	if (CHILDREN_SIGNAL_OWNERS_USED) linkAuthoredChildren(scope, body);
+	body(undefined, scope, extra);
+}
+
 function renderHydrateChild(state: HydrateSlot, scope: Scope, extra: unknown): void {
 	if (state.loadedBody !== null) {
 		// The module is cached, but its captures are render data. Read the latest
@@ -390,14 +401,14 @@ function renderHydrateChild(state: HydrateSlot, scope: Scope, extra: unknown): v
 		state.loadedBody(state.props.__data, scope, extra);
 		return;
 	}
-	childrenAsBody(state.props.children)(undefined, scope, extra);
+	renderInlineHydrateChildren(childrenAsBody(state.props.children), scope, extra);
 }
 
 function renderCompiledHydrateChild(state: HydrateSlot, scope: Scope, extra: unknown): void {
 	if (state.loadedBody !== null) {
 		state.loadedBody(state.props.__data, scope, extra);
 	} else {
-		(state.props.children as ComponentBody)(undefined, scope, extra);
+		renderInlineHydrateChildren(state.props.children as ComponentBody, scope, extra);
 	}
 }
 
@@ -552,11 +563,6 @@ export function hydrateBoundaryRange(
 	renderBlock(slot.block);
 }
 
-function attachHydrateContentSignalOwner(contentBody: ComponentBody, get: () => unknown): void {
-	markChildrenSignalOwnersUsed();
-	Object.defineProperty(contentBody, CHILDREN_SIGNAL_OWNER, { get });
-}
-
 function hydrateBoundaryBody(state: HydrateSlot): ComponentBody {
 	return createHydrateBoundaryBody(state, renderHydrateChild, (_props, scope) => {
 		childSlot(scope, 0, scope.block.parentNode, state.props.fallback, scope.block.endMarker);
@@ -572,7 +578,7 @@ function splitHydrateBoundaryBody(state: HydrateSlot): ComponentBody {
 function compiledHydrateBoundaryBody(state: HydrateSlot): ComponentBody {
 	const contentBody: ComponentBody = (_props, scope, extra) => {
 		try {
-			(state.props.children as ComponentBody)(undefined, scope, extra);
+			renderInlineHydrateChildren(state.props.children as ComponentBody, scope, extra);
 		} catch (error) {
 			if (
 				ROOT_SUSPENSE &&
@@ -587,10 +593,6 @@ function compiledHydrateBoundaryBody(state: HydrateSlot): ComponentBody {
 		state.hydrated = true;
 		useEffect(notifyHydrateBoundary as EffectFn, [state, scope], HYDRATE_NOTIFY_SLOT);
 	};
-	attachHydrateContentSignalOwner(
-		contentBody,
-		() => (state.props.children as any)?.[CHILDREN_SIGNAL_OWNER],
-	);
 	return (_props, scope) => {
 		hydrateBoundaryRange(
 			scope,
@@ -653,15 +655,14 @@ function createHydrateBoundaryBody(
 		// Runtime-owned effect bodies receive their dependency tuple as arguments.
 		useEffect(notifyHydrateBoundary as EffectFn, [state, scope], HYDRATE_NOTIFY_SLOT);
 	};
-	// The children render in this internal try body but belong to the template
-	// that authored them (see markChildrenBlock), so the body's signal owner links
-	// to that template's owner once created (see scopeSignalOwner). A split
-	// boundary's children are written between its tags: that template renders it.
-	attachHydrateContentSignalOwner(contentBody, () =>
-		state.props.__load === undefined
-			? (state.props.children as any)?.[CHILDREN_SIGNAL_OWNER]
-			: scopeSignalOwner(state.parentBlock.signalInstanceParent),
-	);
+	// A split boundary's children are written between its tags, so its content
+	// links to the template that renders the boundary (see scopeSignalOwner).
+	if (state.props.__load !== undefined) {
+		markChildrenSignalOwnersUsed();
+		Object.defineProperty(contentBody, CHILDREN_SIGNAL_OWNER, {
+			get: () => scopeSignalOwner(state.parentBlock.signalInstanceParent),
+		});
+	}
 	return (_props, scope) => {
 		if (
 			waitingForFirstModule &&
