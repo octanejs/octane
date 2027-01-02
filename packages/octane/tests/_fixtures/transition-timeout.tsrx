@@ -442,6 +442,22 @@ export function TimedHiddenRejection(props) @{
 	</div>
 }
 
+/** Two lists that load on their own, and one `useTransition` for both. */
+export function TwoLists(props) @{
+	const [isPending, start] = useTransition();
+	props.start.current = start;
+	<div>
+		<span>{isPending ? 'busy' : 'idle'}</span>
+		@for (const set of props.lists; index i; key i) {
+			@try {
+				<ListValue set={set} initialPromise={props.initialPromise} />
+			} @pending {
+				<span>{'list loading'}</span>
+			}
+		}
+	</div>
+}
+
 // A list and the details in it load on their own. The list's fallback covers both.
 function ListValue(props) @{
 	const [promise, setPromise] = useState(props.initialPromise);

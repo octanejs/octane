@@ -18,6 +18,7 @@ import {
 	TimedSuspendingFallback,
 	TimeoutFallback,
 	TransitionAddsNestedBoundary,
+	TwoLists,
 } from './_fixtures/transition-timeout.tsrx';
 import { BasicSuspense } from './_fixtures/suspense.tsrx';
 import {
@@ -1019,6 +1020,26 @@ describe('useTransition — content behind the fallback of an outer boundary', (
 		for (const name of ['details 1', 'list 1', 'list 2']) await page.answer(name);
 		expect(page.shown()).toBe('idle, list 2, details 1');
 		page.unmount();
+	});
+
+	it('ends two transitions of one useTransition after the fallback showed', async () => {
+		const previousTimeout = getTransitionFallbackTimeout();
+		setTransitionFallbackTimeout(100);
+		const start = { current: null! as (change: () => void) => void };
+		const lists = [{}, {}] as { list(promise: Promise<string>): void }[];
+		const data = [deferred<string>(), deferred<string>()];
+		const r = mount(TwoLists, { start, lists, initialPromise: fulfilled('old') });
+		try {
+			for (const i of [0, 1]) await act(() => start.current(() => lists[i].list(data[i].promise)));
+			await clock.advance(150);
+			await act(() => data[0].resolve('one'));
+			await act(() => data[1].resolve('two'));
+			await clock.advance(400);
+			expect(visibleText(r.container)).toBe('idle one two');
+		} finally {
+			setTransitionFallbackTimeout(previousTimeout);
+			r.unmount();
+		}
 	});
 
 	it('ends a transition that began to wait before the fallback showed', async () => {

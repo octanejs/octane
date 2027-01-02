@@ -14,6 +14,7 @@ import {
 	flushSync,
 	startTransition,
 	use,
+	useDeferredValue,
 	useEffect,
 	useOptimistic,
 	useState,
@@ -421,6 +422,30 @@ it.each<[string, (fn: () => void) => unknown]>([
 	expect(seen).toEqual(['loading', 'next page']);
 	await act(async () => {});
 	expect(container.textContent).toBe('next page');
+});
+
+it('shows an urgent update while a request of the same flushSync waits for an open Action', async () => {
+	const saved = deferred();
+	const data = deferred();
+	let setQuery!: (query: string) => void;
+	function Search() {
+		const [query, set] = useState('a');
+		setQuery = set;
+		return h('p', null, query, h(Results, { query: useDeferredValue(query) }));
+	}
+	const Results = ({ query }: { query: string }) =>
+		h(Suspense, null, query === 'a' ? ' old' : h(Lazy, { promise: data.promise }));
+	const Page = ({ title }: { title: string }) => h('main', null, title, h(Search));
+	const { root, container } = mount(Page, { title: 'one ' });
+	startTransition(async () => void (await saved.promise));
+	flushSync(() => {
+		setQuery('b');
+		startTransition(() => root.render(h(Page, { title: 'two ' })));
+	});
+	expect(container.textContent).toBe('one b old');
+	await act(() => saved.resolve(''));
+	await act(() => data.resolve(' new'));
+	expect(container.textContent).toBe('two b new');
 });
 
 it('shows the last of two requests of a new root while an Action is open', async () => {

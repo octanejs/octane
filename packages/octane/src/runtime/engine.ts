@@ -2482,10 +2482,6 @@ export function scheduleTransitionTask(): void {
 export function adoptTransitionQueue(drain?: boolean): void {
 	transitionTask = 0;
 	if (TRANSITION_SUSPENSE_DRIVER && drain === true) TRANSITION_SUSPENSE_DRIVER.takeTurns(true);
-	// The callback that runs can have made requests that render now (requestWaits).
-	if (TRANSITION_ROOT_DRIVER && drain === true)
-		for (const { idState } of ACTIVE_TRANSITION_ACTION_BATCH?.blocks ?? [])
-			if (idState.renderOwner?.requestBatch) idState.renderOwner.retry();
 	for (let i = 0; i < TRANSITION_QUEUE.length; i++) QUEUE.push(TRANSITION_QUEUE[i]);
 	TRANSITION_QUEUE.length = 0;
 	// Rendered-cue marks only matter while their blocks wait; release the blocks.
@@ -4436,6 +4432,10 @@ export function flushSync<T>(fn?: (() => T) | null): T | void {
 			CURRENT_EFFECT_PHASE = -1;
 			let pendingError: { err: any } | null = null;
 			try {
+				// Also the root.render requests of the transition callback that called flushSync.
+				if (TRANSITION_ROOT_DRIVER)
+					for (const { idState } of ACTIVE_TRANSITION_ACTION_BATCH?.blocks ?? [])
+						if (idState.renderOwner?.requestBatch) idState.renderOwner.retry();
 				// Drain anything scheduled by fn (same ancestor-first, coalescing drain as flush()).
 				// Octane drains insertion + layout synchronously. Newly queued passive
 				// effects retain the documented post-paint policy in commitEffects.

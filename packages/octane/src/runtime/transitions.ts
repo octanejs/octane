@@ -986,6 +986,8 @@ export function settleTurns(): void {
 			continue;
 		}
 		TRANSITION_WAITS!.delete(wait);
+		// After a timeout fallback, no later render ends the transition.
+		finishTransitionHookBatch(group);
 	}
 }
 
@@ -1514,8 +1516,8 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
 export function requestWaits(owner: RootRenderOwner): boolean {
 	const batch = rootRequestBatch(owner);
 	if (batch === null) return false;
-	// flushSync and act also render it while the callback that made it still runs.
-	const open = syncFlush && ACTIVE_TRANSITION_ACTION_BATCH !== null && batch.suspended === 0;
+	// The callback that made it still runs, and called flushSync or act.
+	const open = inFlush && ACTIVE_TRANSITION_ACTION_BATCH !== null && batch.suspended === 0;
 	return (!open && !transitionBatchReady(batch, owner)) || urgentRequestWaits(owner);
 }
 
