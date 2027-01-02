@@ -662,6 +662,8 @@ export interface RootRenderTransaction {
 	held?: boolean;
 	/** The owner generation that commit was prepared for (refreshPendingOwner). */
 	heldGeneration?: number;
+	/** Calls `onCaughtError` with the errors of this render, once nothing can drop it any more. */
+	reports: (() => void)[] | null;
 	/**
 	 * A catch arm caught an error in this render (setTryBranch), or its root
 	 * reported one that none caught (handleResumeError). The client render that

@@ -122,6 +122,7 @@ import type {
 	RootContainer,
 } from './types.js';
 import {
+	ROOT_ERROR_HANDLERS,
 	REF_ATTACH_DRIVER,
 	FRAGMENT_REF_TRAMPOLINE,
 	CAPTURE_DRIVER,
@@ -1586,6 +1587,8 @@ export function commitRootRenders(): void {
 				// A hold reached outside a drained origin (dropTransitionRender).
 				if (transaction.holders !== null && TRANSITION_ROOT_DRIVER)
 					TRANSITION_ROOT_DRIVER.drop(transaction);
+				if (ROOT_ERROR_HANDLERS !== null && transaction.reports !== null && !transaction.aborted)
+					for (const report of transaction.reports) report();
 				if (transaction.aborted || owner.disposed) {
 					if (owner.transaction === transaction) owner.transaction = null;
 					continue;
@@ -6290,7 +6293,7 @@ function useTransitionImpl(
 			pendingBatches: 0,
 			tentative: false,
 			fell: null,
-			last: null,
+			joined: null,
 			// Also once the component is gone, as in React: fn can update other parts.
 			start: (fn) => runTransition(fn, hook),
 			publish: (pending, batch) => {

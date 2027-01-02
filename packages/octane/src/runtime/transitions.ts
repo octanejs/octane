@@ -1238,8 +1238,8 @@ function joinTransition(
 ): TransitionActionBatch {
 	for (const hook of [batch.hook, ...(batch.hooks ?? [])])
 		if (hook?.block.idState.renderOwner === owner) {
-			joinEarlierTransition(hook!.last, batch);
-			hook!.last = batch;
+			joinEarlierTransition(hook!.joined, batch);
+			hook!.joined = batch;
 		}
 	return rootTransitionBatch(batch);
 }
@@ -3031,7 +3031,7 @@ export interface TransitionHookSlot {
 	/** The finished transition whose falling edge no render has shown yet (useTransition). */
 	fell: TransitionActionBatch | null;
 	/** Its last transition that updated its root (joinTransition). */
-	last: TransitionActionBatch | null;
+	joined: TransitionActionBatch | null;
 	/** Profile-build-only hook source; the assignment is erased in normal bundles. */
 	profileSlot?: HookSlot;
 	error?: { value: unknown } | undefined;

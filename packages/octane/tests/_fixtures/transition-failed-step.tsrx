@@ -1,4 +1,4 @@
-import { Activity, use, useState, useTransition } from 'octane';
+import { Activity, use, useDeferredValue, useState, useTransition } from 'octane';
 import { bindRendererRegionOwner } from 'octane/internal/client';
 
 function Cue(props) @{
@@ -173,6 +173,29 @@ export function NewsPage(props) @{
 			}
 		} @else {
 			<Note page={page} />
+		}
+		<Near page={page} />
+	</>
+}
+
+function DraftText(props) @{
+	const { text } = props;
+	<p>{((typeof text === 'string' ? text : use(text)) + '. ') as string}</p>
+}
+
+/** The page shows its old note until the new one has loaded, and a part beside it can fail. */
+export function DraftPage(props) @{
+	const { page } = props;
+	const [note, setNote] = useState('old note');
+	const [isPending, start] = useTransition();
+	const text = useDeferredValue(note);
+	Object.assign(page, { setNote, start });
+	<>
+		<p>{(isPending ? 'updating. ' : 'idle. ') as string}</p>
+		@try {
+			<DraftText text={text} />
+		} @pending {
+			<p>{'loading note. '}</p>
 		}
 		<Near page={page} />
 	</>

@@ -459,6 +459,7 @@ export function beginRootRender(owner: RootRenderOwner | undefined): RootRenderF
 			cells: null,
 			batches: null,
 			holders: null,
+			reports: null,
 			memos: null,
 			texts: null,
 			rehides: null,

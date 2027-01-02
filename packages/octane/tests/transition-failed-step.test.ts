@@ -4,6 +4,7 @@ import { createRoot, flushSync, startTransition } from '../src/index.js';
 import { getTransitionFallbackTimeout, setTransitionFallbackTimeout } from 'octane/internal/client';
 import {
 	BasketPage,
+	DraftPage,
 	HostedPage,
 	LeavePage,
 	NewsPage,
@@ -122,6 +123,21 @@ describe('a transition that fails while another one waits for data', () => {
 		await load();
 		expect(visible()).toBe('idle. new note. title old. price 12.');
 		expect(caught).toEqual([]);
+	});
+
+	it('reports its error once, when it shows, although updates render it again before', async () => {
+		let load!: (note: string) => void;
+		const note = new Promise<string>((resolve) => (load = resolve));
+		const { page, caught, fail, visible } = await mountPage({ near: 'sorry:' }, DraftPage);
+		await act(async () => page.setNote(note));
+		await fail(1);
+		await act(async () => page.setTitle('new'));
+		await act(async () => page.setTitle('newest'));
+		expect(visible()).toBe('updating. old note. title newest. price 10.');
+		expect(caught).toEqual([]);
+		await act(async () => load('new note'));
+		expect(visible()).toBe('idle. new note. sorry: no price.');
+		expect(caught).toEqual(['no price']);
 	});
 });
 
