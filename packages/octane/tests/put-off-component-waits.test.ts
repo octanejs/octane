@@ -1,5 +1,6 @@
 // A component that is the whole content of a list row or branch. A slice of a
-// transition ends right before it, and a later slice finds that it waits for data.
+// transition ends right before it, and a later slice finds that it waits for data
+// or fails.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, createRoot, startTransition, type Root } from '../src/index.js';
 import { loadCompiledFixtureSource } from './_server-fixture.js';
@@ -189,4 +190,97 @@ export function App() {
 	it.each(Object.keys(items))('in a production build: %s', (item) =>
 		check(item, '@for', 'b', 'FAb', { dev: false }),
 	);
+});
+
+describe('a component that fails after a slice put it off', () => {
+	let root: Root | undefined;
+	let host: HTMLElement;
+
+	const close = () => {
+		vi.restoreAllMocks();
+		root?.unmount();
+		root = undefined;
+		host?.remove();
+	};
+	afterEach(close);
+
+	/** "X" fails in some way, the other letters don't. */
+	const failures: Record<string, string> = {
+		throws: "if (id === 'X') throw new Error('no X');",
+		'waits, then throws': "if (id === 'X') { use(load()); throw new Error('no X'); }",
+		'waits for data that fails': "if (id === 'X') use(load(true));",
+		'unmounts the page and throws': "if (id === 'X') { api.unmount(); throw new Error('no X'); }",
+	};
+	const caught = (content: string, name: string) =>
+		`@try { ${content} } @catch (error) { <i>{'${name}: ' + error.message}</i> }`;
+	const lists: Record<string, string> = {
+		'@catch around it': `<ul>@for (const id of ids; key id) { ${caught('<Item id={id} />', 'row')} }</ul>`,
+		'@catch around the list': caught(
+			'<ul>@for (const id of ids; key id) { <Item id={id} /> }</ul>',
+			'list',
+		),
+		'two @catch': caught(
+			`<ul>@for (const id of ids; key id) { <li>${caught('<Item id={id} />', 'row')}</li> }</ul>`,
+			'list',
+		),
+		'no @catch':
+			'<ul>@if (ids[0]) { <Item id={ids[0]} /> }@if (ids[1]) { <Item id={ids[1]} /> }</ul>',
+	};
+
+	/** The page after each step, and the errors nobody caught. A slice ends at look `look`. */
+	async function run(failure: string, list: string, after: string, look: number) {
+		const { App, api } = loadCompiledFixtureSource<{ App: any; api: any }>(
+			`import { use, useState } from 'octane';
+export const api = {}; const data = Promise.withResolvers(); data.promise.catch(() => {});
+const load = (fails) => { api.answer = () => (fails ? data.reject(new Error('no X')) : data.resolve('x')); return data.promise; };
+function Item({ id }) { ${failures[failure]} return <li>{id}</li>; }
+function List({ ids }) @{ <>${lists[list]}</> }
+export function App() { const [ids, setIds] = useState(['b']); api.render = (next) => setIds([...next]); return <main><List ids={ids} /></main>; }`,
+			{
+				id: '/virtual/put-off-component-fails.tsrx',
+				mode: 'client',
+				compileOptions: { dev: true },
+			},
+		);
+		const uncaught: string[] = [];
+		const pages: string[] = [];
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		host = document.createElement('div');
+		document.body.append(host);
+		root = createRoot(host, { onUncaughtError: (error: any) => uncaught.push(error.message) });
+		api.unmount = () => root!.unmount();
+		const step = async (update: () => void) => {
+			await act(async () => update()).catch((error) => uncaught.push(error.message));
+			pages.push(host.innerHTML);
+		};
+		await step(() => root!.render(App));
+		// Octane renders in slices once the app has used a transition.
+		await step(() => startTransition(() => api.render('b')));
+		let now = performance.now();
+		let left = look;
+		vi.spyOn(performance, 'now').mockImplementation(() => (left-- === 0 ? (now += 50) : now));
+		await step(() => startTransition(() => api.render(after)));
+		const ended = left < 0;
+		await step(() => api.answer?.());
+		await step(() => api.render('b'));
+		close();
+		return { pages, uncaught: new Set(uncaught), ended };
+	}
+
+	describe.each(Object.keys(lists))('%s', (list) => {
+		it.each(Object.keys(failures))('%s', async (failure) => {
+			for (const after of ['Xb', 'bX']) {
+				const { ended: _, ...expected } = await run(failure, list, after, -1);
+				const page = expected.pages.at(-2);
+				if (failure.startsWith('unmounts')) expect(page).toBe('');
+				else if (list !== 'no @catch') expect(page).toContain(': no X</i>');
+				else expect(expected.uncaught).toEqual(new Set(['no X']));
+				for (let look = 0, ended = true; ended; look++) {
+					const { ended: more, ...result } = await run(failure, list, after, look);
+					expect(result, `${after}, slice ended at look ${look}`).toEqual(expected);
+					ended = more;
+				}
+			}
+		});
+	});
 });

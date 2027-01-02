@@ -1496,6 +1496,12 @@ function deferSingleRootSlot(
 		replaceSharedBlockBoundary(b.parentBlock, tmp, tmp, start, tmp);
 		b.startMarker = start;
 	};
+	// Without content: the place can be gone, such as when a component unmounts the page.
+	const settle = (): void => {
+		if (b.disposed || b.endMarker !== tmp) tmp.remove();
+		else if (tmp.parentNode !== null) hold();
+		else b.endMarker = state.anchor;
+	};
 	const mode = CURRENT_BLOCK?.currentRenderMode ?? 'transition';
 	const deferred = CURRENT_BLOCK?.currentRenderDeferred ?? false;
 	TRANSITION_ROOT_DRIVER!.defer(
@@ -1524,16 +1530,11 @@ function deferSingleRootSlot(
 					);
 					b.startMarker = ROOT_SUSPENSE ? singleRootStart(beforeMount, last) : last;
 					b.endMarker = last;
-				} else if (b.endMarker === tmp) hold();
-				else tmp.remove();
+				} else settle();
 			}
 		},
-		() => {
-			// A component before this one waits: a later render fills the place.
-			if (b.disposed || b.endMarker !== tmp) tmp.remove();
-			else if (tmp.parentNode !== null) hold();
-			else b.endMarker = state.anchor;
-		},
+		// A component before this one waits: a later render fills the place.
+		settle,
 	);
 	return true;
 }
