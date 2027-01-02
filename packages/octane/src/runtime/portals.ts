@@ -38,6 +38,7 @@ import { createBlock, renderReturnedValue, unmountBlock, registerSlot } from './
 import { CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { renderPortalChild } from './signal-bindings.js';
 import { childSlot } from './child-slots.js';
+import { CHILDREN_BODY } from './component-slots.js';
 import { nodeAfterPortalRange } from './deopt.js';
 import { moveBlockBefore } from './lists.js';
 import {
@@ -570,7 +571,9 @@ export function renderPortalState(
 	if (typeof rawBody === 'function') {
 		body = rawBody as ComponentBody;
 		props = rawProps;
-		childType = null;
+		// Children from another template lay their slots out in another way, so they
+		// start afresh. Other functions keep the slots of the one they replace.
+		childType = (rawBody as any)[CHILDREN_BODY] ?? null;
 	} else {
 		// An unkeyed component element renders as the portal Block itself. A keyed
 		// one takes the generic path below, whose childSlot remounts it when its key

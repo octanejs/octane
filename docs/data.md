@@ -146,9 +146,10 @@ Neither renderer's `use` accepts a read handle.
   The confirmed value stays available.
 - A write is sent once. A transport rejection after dispatch leaves it
   uncertain (`DataUncertainError`), with its edit shown, until
-  `settle(operationId, confirmed, value?)` names the outcome. A write known
-  never to have left the tab is rolled back instead, and rejects as a
-  `DataError`.
+  `settle(operationId, confirmed, value?)` names the outcome. Once a later
+  write to the same record is confirmed, the edit no longer shows, since the
+  server's record then counts. A write known never to have left the tab is
+  rolled back instead, and rejects as a `DataError`.
 - Only a reply for an entry's current attempt, in a store that has not been
   retired, changes confirmed state.
 - Writes to a record whose create is unconfirmed wait for it. They are refused

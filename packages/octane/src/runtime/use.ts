@@ -147,6 +147,16 @@ export function seedOrCreate<T>(site: string, factory: () => T): T {
 	return factory();
 }
 
+/** How often use() has read settled data, and how often it has made a render wait. */
+export let USE_READS = 0;
+export let USE_WAITS = 0;
+
+/** A boundary shows its own @pending: what its body read doesn't count for the render around it. */
+export function resetUseCounts(reads: number, waits: number): void {
+	USE_READS = reads;
+	USE_WAITS = waits;
+}
+
 export function useThenable<T>(thenable: TrackedThenable<T>, replaceOnResume = false): T {
 	const block = CURRENT_BLOCK!;
 	const rare = blockRare(block);
@@ -180,9 +190,13 @@ export function useThenable<T>(thenable: TrackedThenable<T>, replaceOnResume = f
 	// Replay path: same promise as last attempt, or the stored one a replay kept
 	// — fast lookup of the cached entry.
 	if (stored === thenable) {
-		if (thenable.status === 'fulfilled') return thenable.value as T;
+		if (thenable.status === 'fulfilled') {
+			USE_READS++;
+			return thenable.value as T;
+		}
 		if (thenable.status === 'rejected') throw thenable.reason;
 		// Still pending — re-throw without re-tagging (already wired up).
+		USE_WAITS++;
 		throw new SuspenseException(thenable);
 	}
 
@@ -193,7 +207,10 @@ export function useThenable<T>(thenable: TrackedThenable<T>, replaceOnResume = f
 	// New thenable at this slot — tag status if untracked, attach listeners.
 	state[idx] = thenable;
 	trackThenable(thenable);
-	if (thenable.status === 'fulfilled') return thenable.value as T;
+	if (thenable.status === 'fulfilled') {
+		USE_READS++;
+		return thenable.value as T;
+	}
 	if (thenable.status === 'rejected') throw thenable.reason;
 	// Waterfall diagnostic: a replay reached a use() slot this body had never
 	// executed before (earlier slots have history, this one doesn't) and it is
@@ -206,6 +223,7 @@ export function useThenable<T>(thenable: TrackedThenable<T>, replaceOnResume = f
 		state[idx - 1] !== undefined
 	)
 		warnUseWaterfall(block, idx);
+	USE_WAITS++;
 	throw new SuspenseException(thenable);
 }
 
@@ -400,6 +418,7 @@ export function useBatchImpl(items: any[], warm?: () => void): void {
 	}
 	if (pending === null) return;
 	runActiveWarmPlans(warm);
+	USE_WAITS++;
 	throw suspensionOnAll(pending);
 }
 
