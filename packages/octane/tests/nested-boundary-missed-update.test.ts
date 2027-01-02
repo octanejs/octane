@@ -187,7 +187,8 @@ describe.each(['dev', 'prod'])('a loading area inside one that an update hides (
 		expect(await to(1)).toBe('product 1. loading reviews.');
 		await answer('product 2', 'reviews 2');
 		expect(await answer('reviews 1')).toBe('product 1. reviews 1.');
-		expect(api.requests).toEqual(['product 1', 'reviews 1', 'product 2']);
+		// Each once. The reviews of product 2 were asked for ahead of time, as in React.
+		expect(api.requests).toEqual(['product 1', 'reviews 1', 'product 2', 'reviews 2']);
 	});
 
 	it('updates each of three areas and two beside each other', async () => {
