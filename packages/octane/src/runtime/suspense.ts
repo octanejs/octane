@@ -3695,6 +3695,7 @@ function requestReset(state: TrySlot | ErrorSlot): void {
 	// then let the normal commit cycle decide what to render. The currently
 	// visible catch block stays mounted for one tick; mountTry's teardown
 	// (state.block != null branch) removes it on the next render.
+	const cause = state.err;
 	setTryBranch(state, -1);
 	state.err = null;
 	state.hasResolved = false;
@@ -3706,6 +3707,8 @@ function requestReset(state: TrySlot | ErrorSlot): void {
 	)
 		__profileSchedule(state.parentBlock, 'error-boundary-reset');
 	scheduleRender(state.parentBlock);
+	const rare = state.parentBlock.rare;
+	if (rare?.updateError) rare.updateError = { cause };
 }
 
 /** A suspending fallback belongs to the outer boundary, not its own catch arm. */
