@@ -30663,7 +30663,7 @@ function requiresImperativeHostTree(root, ctx) {
 	);
 }
 
-// The same for either mode: in an svg, these elements never get into a template.
+// The same for either mode: these elements never get into the template around them.
 function isParserRepairedHost(node) {
 	return node._octaneImperativeHost === true || alwaysImperativeHost(node);
 }
@@ -30777,8 +30777,9 @@ function isDescriptorBuiltElement(node, inSvg, ctx) {
 	if (isComponentTag(node)) return isFragmentLongForm(node, ctx) && hasJsxAttribute(node, 'key');
 	return (
 		hasJsxAttribute(node, 'key') ||
-		// The parser also repairs what makes it leave an svg.
-		(requiresImperativeHostTree(node, ctx) && (!inSvg || leavesSvg(node, ctx)))
+		// A marked host in an svg is in a row that the parser may read as HTML.
+		(requiresImperativeHostTree(node, ctx) &&
+			(!inSvg || node._octaneImperativeHost === true || leavesSvg(node, ctx)))
 	);
 }
 
@@ -31005,12 +31006,7 @@ function normalizeChildren(
 			// but frames it as that hole's range: the browser's repair then stays
 			// inside a range the client can adopt or discard, and later siblings
 			// keep their positions.
-			if (
-				ctx?.mode === 'server' &&
-				allowImperative &&
-				n._octaneImperativeHost === true &&
-				(!inSvg || leavesSvg(n, ctx))
-			)
+			if (ctx?.mode === 'server' && allowImperative && n._octaneImperativeHost === true)
 				element.parserRepairRange = true;
 			// Preserve @tsrx/core's raw-text script discriminator without changing
 			// the normalized object shape of every ordinary element.
