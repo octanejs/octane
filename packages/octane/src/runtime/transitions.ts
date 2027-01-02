@@ -302,10 +302,7 @@ function joinPendingSignalReader([batch, reader, write]: [
 	if (reader.disposed || root.signals === null) return;
 	// Only the accepted read identifies the companion. Later writes to
 	// either store must now wait for both, including an open Action.
-	if (STORE_USED && batch !== write) {
-		const other = rootTransitionBatch(write);
-		if (other !== root) entangleTransitionBatches(root, other);
-	}
+	if (STORE_USED && batch !== write) entangleTransitionBatches(root, write);
 	if (root.blocks.includes(reader)) return;
 	// With no original readers there was no scheduled render to keep the
 	// falling edge behind this urgent commit. Reuse the pending cue's epoch.
@@ -409,11 +406,7 @@ export function installPendingSignalHost(): void {
 		batch: transitionActionBatchForUpdate,
 		visible: pendingSignalVisible,
 		root: rootTransitionBatch as PendingHost['root'],
-		entangle(into, from) {
-			const root = rootTransitionBatch(into as TransitionActionBatch);
-			const other = rootTransitionBatch(from as TransitionActionBatch);
-			if (root !== other) entangleTransitionBatches(root, other);
-		},
+		entangle: entangleTransitionBatches as PendingHost['entangle'],
 		consume(batch, block) {
 			// A hookless component's stand-in renders with the Block that owns it.
 			const owner = owningBlock(block as Block);
@@ -619,10 +612,8 @@ export function addTransitionHookToBatch(
 		else hooks.push(hook);
 	} else return;
 	// Every start of a hook ends in its one isPending state, so as in React they show together.
-	const earlier = hook.last;
+	if (hook.last !== null) entangleTransitionBatches(hook.last, batch);
 	hook.last = batch;
-	if (earlier !== null && !rootTransitionBatch(earlier).finished)
-		entangleTransitionBatches(rootTransitionBatch(earlier), rootTransitionBatch(batch));
 	if (batch.hooksPending) {
 		// The batch is already counted in its earlier hooks; count the newcomer.
 		hook.pendingBatches++;
@@ -1119,13 +1110,16 @@ export function rootTransitionBatch(batch: TransitionActionBatch): TransitionAct
 /**
  * Two batches that update one hook cell commit together, as React entangles
  * transitions that share an update queue: `from` folds, holds and schedules as
- * part of `into`, and its hooks stay pending until `into` finishes.
+ * part of `into`, and its hooks stay pending until `into` finishes. Returns the
+ * batch they render as.
  */
 export function entangleTransitionBatches(
 	into: TransitionActionBatch,
 	from: TransitionActionBatch,
-): void {
-	if (into === from) return;
+): TransitionActionBatch {
+	into = rootTransitionBatch(into);
+	from = rootTransitionBatch(from);
+	if (into === from || into.finished) return from;
 	if (STORE_USED) {
 		if (from.storeWrite === 'explicit') into.storeWrite = 'explicit';
 		forgetStorePeers(from);
@@ -1147,6 +1141,7 @@ export function entangleTransitionBatches(
 	}
 	// Settle only after transferring the signals and counting pending work.
 	if (STORE_USED && from.blocks.length && into.storePeers?.size) commitUnreadStore(into);
+	return into;
 }
 
 /**
@@ -1193,9 +1188,7 @@ function joinEventTransition(
 	}
 	const earlier = EVENT_TRANSITIONS.get(owner);
 	EVENT_TRANSITIONS.set(owner, batch);
-	if (earlier !== undefined)
-		entangleTransitionBatches(rootTransitionBatch(earlier), rootTransitionBatch(batch));
-	return rootTransitionBatch(batch);
+	return entangleTransitionBatches(earlier ?? batch, batch);
 }
 
 /**
@@ -1211,12 +1204,8 @@ export function queueTransitionUpdate(
 	slot: HookSlot,
 ): void {
 	let into = joinEventTransition(batch, block.idState.renderOwner);
-	for (let update: HookUpdate | null = cell.queue; update !== null; update = update.next) {
-		if (update.batch === null) continue;
-		const earlier = rootTransitionBatch(update.batch);
-		entangleTransitionBatches(earlier, into);
-		into = earlier;
-	}
+	for (let update: HookUpdate | null = cell.queue; update !== null; update = update.next)
+		if (update.batch !== null) into = entangleTransitionBatches(update.batch, into);
 	noteTransitionBlock(into, block);
 	(batch.updates ??= []).push(type === 'state' ? cell : null, block);
 	// A transition reports its cause when its work renders (scheduleTransitionBatch).
@@ -1461,7 +1450,7 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
 	if (previous === null) return;
 	releaseRequestHolds(owner, previous);
 	if (batch === null) return;
-	entangleTransitionBatches(previous, rootTransitionBatch(batch));
+	entangleTransitionBatches(previous, batch);
 }
 
 function releaseRequestHolds(owner: RootRenderOwner, batch: TransitionActionBatch): void {

@@ -6403,9 +6403,7 @@ function scheduleDeferredSwap<T>(s: DeferredSlot<T>): void {
 		// A hold of this transition renders the swap again when it retries.
 		const batch = ACTIVE_TRANSITION_ACTION_BATCH!;
 		// A newer value joins the older one's transition, as a second update of one state does.
-		if (s.swap !== null && isHeldTransition(s.swap))
-			entangleTransitionBatches(rootTransitionBatch(s.swap), rootTransitionBatch(batch));
-		noteTransitionBlock(rootTransitionBatch(batch), s.block);
+		noteTransitionBlock(entangleTransitionBatches(s.swap ?? batch, batch), s.block);
 		s.swap = batch;
 		s.swapValue = s.next;
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
