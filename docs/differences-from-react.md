@@ -1625,11 +1625,13 @@ React Float **resources** are supported with React's semantics:
   The CSS is NOT scoped — every other `<style>`, whether standalone in a
   template scope or assigned (`const theme = <style>…</style>`), belongs to
   Octane's sibling-scope model above, and `apply` on a resource is an error
-  (`STYLE_APPLY_UNSUPPORTED_HOST`). Two adaptations: Octane emits one `<style>`
+  (`STYLE_APPLY_UNSUPPORTED_HOST`). Three adaptations: Octane emits one `<style>`
   tag per resource rather than merging same-precedence rules into a single tag
-  (grouping and order are preserved), and CSS containing `</style` fails
+  (grouping and order are preserved); CSS containing `</style` fails
   closed in SSR with a development diagnostic (raw-text serialization cannot
-  escape it; the client inserts via `textContent`, which is always safe).
+  escape it; the client inserts via `textContent`, which is always safe); and
+  a resource in an `<svg>` goes to the head too, where React leaves it in the
+  drawing. Its CSS applies to the whole page either way.
 - `preloadModule`/`preinitModule` join `preload`/`preinit`/`preconnect`/
   `prefetchDNS`.
 - Classification is static: a spread-carried `precedence`/`async` keeps the
@@ -1638,8 +1640,8 @@ React Float **resources** are supported with React's semantics:
   with their `itemScope` host; metadata/resources that are direct children
   of `<noscript>` stay in the fallback content (one nesting level today —
   metadata wrapped in a further host INSIDE `<noscript>` still hoists; a
-  documented bound, not a contract); and nothing hoists from an SVG lexical
-  scope (`foreignObject` children re-enter the HTML rules). One template-model
+  documented bound, not a contract); and nothing but a style resource hoists
+  from an SVG lexical scope (`foreignObject` children re-enter the HTML rules). One template-model
   bound: `<meta>` inside `<svg>` on a pure client mount is relocated by the
   HTML parser's foreign-content breakout rules — it still never becomes
   document metadata, but it cannot be kept inside the `<svg>` the way React's
@@ -1976,6 +1978,11 @@ commit's mutation phase has already changed, as in React. A changed ref
 detaches after its owner's layout cleanup; deletion cleanups interleave
 insertion and layout work. This does not provide React's per-component
 ref/layout interleaving or a global before-mutation ref-detach phase.
+
+When an update removes an element, its ref cleanup runs after the element has left
+the page: `isConnected` is `false` and a removed root has no parent, while React
+runs it with the element still in place. A layout effect's cleanup does find the
+element in the page, so read its position, size or parent there.
 
 Other consequences:
 
@@ -2374,7 +2381,8 @@ Deletion-phase teardown errors (effect cleanups and
 ref detaches thrown while a subtree unmounts) keep their existing boundary
 routing and report through the same callbacks: boundary-claimed →
 `onCaughtError`, unclaimed → `onUncaughtError` (else the default
-`console.error`).
+`console.error`). Without an `onCaughtError`, `console.error` gets those that no
+boundary shows, and the first error once that of a cleanup has taken its place.
 
 In non-suspending renders, first-mount and parent-driven catches report the
 original error once after the fallback commits, including its refs and layout
