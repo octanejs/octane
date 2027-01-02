@@ -1804,18 +1804,46 @@ describe('octane/data store', () => {
 			},
 		);
 
-		it('shows the last of two edits in an early list, although the first has no answer', async () => {
-			const { server, loads, store, overdue, todosAs } = slowReads();
-			const list = todosAs('list');
-			await overdue(list);
-			server.refusal = Promise.reject(new TypeError('Failed to fetch'));
-			await expect(store.write(renameTodo, { id: 'a', title: 'first' })).rejects.toThrow();
-			server.refusal = undefined;
-			await store.write(renameTodo, { id: 'a', title: 'last' });
-			expect(loads).toHaveLength(2);
-			await loads[1]!.reply();
-			expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
-		});
+		it.each(['list', 'view'])(
+			'shows the last of two edits in an early %s, although the first has no answer',
+			async (kind) => {
+				const { server, loads, store, overdue, todosAs } = slowReads();
+				const list = todosAs(kind);
+				await overdue(list);
+				server.refusal = Promise.reject(new TypeError('Failed to fetch'));
+				await expect(store.write(renameTodo, { id: 'a', title: 'a1' })).rejects.toThrow();
+				server.refusal = undefined;
+				await store.write(renameTodo, { id: 'a', title: 'a2' });
+				expect(loads).toHaveLength(2);
+				await loads[1]!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+			},
+		);
+
+		it.each(['list', 'view'])(
+			'shows what the server has in an open %s after a later edit, although an earlier one has no answer',
+			async (kind) => {
+				const { clock, server, loads, store, todosAs } = slowReads();
+				const list = todosAs(kind);
+				list.subscribe(() => {});
+				await clock.advance(0);
+				await loads[0]!.reply();
+				server.refusal = Promise.reject(new TypeError('Failed to fetch'));
+				const lost = await store.write(setDone, { id: 'a', done: true }).catch((error) => error);
+				server.refusal = undefined;
+				expect(list.getSnapshot().value![0]).toEqual({ id: 'a', title: 'a', done: true });
+				await store.write(renameTodo, { id: 'a', title: 'a2' });
+				if (kind === 'list') await loads[1]!.reply();
+				expect(server.rows[0]).toEqual({ id: 'a', title: 'a2', done: false });
+				expect(list.getSnapshot().value).toEqual(server.rows);
+
+				store.settle(lost.operationId, true, { id: 'a', title: 'a', done: true });
+				expect(list.getSnapshot().value).toEqual(server.rows);
+				await clock.advance(250);
+				await loads.at(-1)!.reply();
+				expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			},
+		);
 
 		it.each(['list', 'view'])(
 			'shows the last of three quick edits in an early %s while the second one is on its way',
@@ -1864,7 +1892,7 @@ describe('octane/data store', () => {
 			await vi.waitFor(() => expect(loads).toHaveLength(1));
 			await overdue(list);
 			await Promise.all([
-				store.write(addTodo, { title: 'first' }),
+				store.write(addTodo, { title: 'a1' }),
 				store.write(addNumbered, { title: 'second' }),
 			]);
 			expect(loads).toHaveLength(2);
@@ -1904,6 +1932,40 @@ describe('octane/data store', () => {
 			await loads[3]!.reply();
 			const titles = list.getSnapshot().value!.map(({ title }) => title);
 			expect(titles).toEqual(['last', 'b', 'c', 'd']);
+		});
+
+		it('shows the last of two edits after a restart, although the first has no answer', async () => {
+			const persist = durable(memoryStorage());
+			const saved = { ...todos, fresh: Infinity, persist: true };
+			const start = (transport: Parameters<typeof createDataStore>[0]['transport']) => {
+				const store = createDataStore({ persist, transport });
+				onTestFinished(() => void store.dispose());
+				const list = store.read(saved);
+				list.subscribe(() => {});
+				return { store, list };
+			};
+			let row = { id: 'a', title: 'a', done: false };
+			const before = start(async ({ kind, input }) => {
+				if (kind === 'read') return { ok: true, value: [row] };
+				if ((input as TodoItem).title === 'first') throw new TypeError('Failed to fetch');
+				row = { ...row, ...(input as TodoItem) };
+				return { ok: true, value: row };
+			});
+			await vi.waitFor(() => expect(before.list.getSnapshot().value).toEqual([row]));
+			const edit = (title: string) => before.store.write(renameTodo, { id: 'a', title });
+			await expect(edit('first')).rejects.toThrow();
+			await edit('last');
+			await vi.waitFor(() => expect(before.list.getSnapshot().stale).toBe(false));
+			await before.store.dispose();
+
+			const asked: string[] = [];
+			const after = start(({ name }) => {
+				asked.push(name);
+				return new Promise(() => {});
+			});
+			await vi.waitFor(() => expect(asked).toContain('receipt'));
+			await vi.waitFor(() => expect(after.list.getSnapshot().value).toEqual([row]));
+			expect(row.title).toBe('last');
 		});
 
 		it('keeps a record that no longer matches off a view once no other view holds it', async () => {

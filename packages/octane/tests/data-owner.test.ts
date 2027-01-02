@@ -4985,6 +4985,46 @@ describe('octane/data owner and replicas', () => {
 		await vi.waitFor(() => expect(two()).toHaveLength(1));
 	});
 
+	it('shows what the server has in both tabs after a later edit in one, although an earlier one in the other has no answer', async () => {
+		const server = createServer();
+		let lose = true;
+		const [first, second] = tabs(async (request, signal) => {
+			if (request.kind === 'write' && lose) throw new TypeError('Failed to fetch');
+			return server.transport(request, signal);
+		}, 2);
+		const one = await observed(first!.read(todos, undefined));
+		const two = await observed(second!.read(todos, undefined));
+		await expect(first!.write(setDone, { id: 'a', done: true })).rejects.toThrow();
+		await vi.waitFor(() => expect(done(two)).toBe(true));
+		lose = false;
+		await second!.write(renameTodo, { id: 'a', title: 'Later' });
+		for (const shown of [one, two])
+			await vi.waitFor(() => expect(shown()[0]).toMatchObject({ title: 'Later', done: false }));
+	});
+
+	it('keeps an edit that is on its way when a later one in another tab is saved first', async () => {
+		const server = createServer();
+		const sent = Promise.withResolvers<void>();
+		const [first, second] = tabs(async (request, signal) => {
+			if (request.name === renameTodo.name) await sent.promise;
+			return server.transport(request, signal);
+		}, 2);
+		const handle = first!.read(todos, undefined);
+		const one = await observed(handle);
+		const two = await observed(second!.read(todos, undefined));
+		const renamed = first!.write(renameTodo, { id: 'a', title: 'Mine' });
+		await vi.waitFor(() => expect(two()[0]!.title).toBe('Mine'));
+		const shown = new Set<string | undefined>();
+		const stop = handle.subscribe(() => shown.add(handle.getSnapshot().value?.[0]!.title));
+		await second!.write(setDone, { id: 'a', done: true });
+		await vi.waitFor(() => expect(one()[0]).toMatchObject({ title: 'Mine', done: true }));
+		sent.resolve();
+		await renamed;
+		await vi.waitFor(() => expect(two()[0]).toMatchObject({ title: 'Mine', done: true }));
+		stop();
+		expect([...shown]).toEqual(['Mine']);
+	});
+
 	it('shows a write from one tab in the other before its reply, and the same rollback when it is refused', async () => {
 		const server = createServer();
 		let release!: () => void;

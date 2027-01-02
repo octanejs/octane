@@ -664,6 +664,8 @@ export interface Operation {
 	sentAt: number | undefined;
 	/** At confirmation a refreshed read already held a newer copy. */
 	overtaken?: boolean;
+	/** A later write to the record, confirmed while this one had no answer. */
+	passedBy?: Operation;
 	/** Reads that show the edit, with the copy it replaced. Once confirmed, until a load settles them. */
 	readonly undecided: Map<Entry, ConfirmedCopy>;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
@@ -671,6 +673,9 @@ export interface Operation {
 	/** The record in the reply, if it had one. */
 	replied?: any;
 }
+
+/** Stands for a confirmed write of an earlier session, which every value held here includes. */
+const PASSED = { status: 'confirmed', settledSeq: 0 } as Operation;
 
 /** @internal A masked read. An ordinary pending read has its own snapshot. */
 export const HIDDEN: ReadSnapshot<any> = {
@@ -1417,6 +1422,14 @@ export function createStore(
 		lacks?.length ? [...lacks, ...operations].sort((a, b) => a.place - b.place) : operations;
 
 	function shows(operation: Operation, entry: Entry): boolean {
+		const { passedBy, write, entityId } = operation;
+		if (passedBy) {
+			// At most below the later write, and not over the record in that one's reply.
+			if (!shows(passedBy, entry)) return false;
+			const { entity, kind } = write.effect!;
+			const record = records.get(entity.name)?.get(entityId);
+			if (kind !== 'create' && record && record.seq >= passedBy.settledSeq) return false;
+		}
 		if (operation.status !== 'confirmed') return true;
 		if (entry.baseSeq >= operation.settledSeq) return false;
 		const decided = !missed(operation, entry);
@@ -4185,6 +4198,23 @@ export function createStore(
 		operation.settledSeq = ++sequence;
 		if (process.env.NODE_ENV !== 'production') trace.settle(store, operation, true, output);
 		operation.gate?.resolve();
+		// One still on its way, such as another tab's, may reach the server after this one.
+		for (const other of operations) {
+			const { id, raw, write: earlier } = other;
+			if (
+				other.status !== 'uncertain' ||
+				other.passedBy ||
+				other.place >= operation.place ||
+				other.entityId !== operation.entityId ||
+				!earlier.effect ||
+				earlier.effect.entity.name !== write.effect?.entity.name
+			)
+				continue;
+			other.passedBy = operation;
+			// A restart must not bring the edit back. A list saved without a new record needs its draft.
+			if (durable.has(earlier) && earlier.effect.kind !== 'create')
+				void persisted!.journal({ id, name: earlier.name, raw, passed: true });
+		}
 		// Views take a removal or a returned record into the shared table, so they need no reload.
 		// A reply that could not be read carries no record, and its views reload.
 		const reload = new Set<Entry>();
@@ -4203,7 +4233,8 @@ export function createStore(
 		const after = held?.change?.after;
 		const conflict =
 			effect &&
-			((after !== undefined && operation.after !== undefined && operation.after < after) ||
+			(operation.passedBy !== undefined ||
+				(after !== undefined && operation.after !== undefined && operation.after < after) ||
 				(held && predatesValue(operation, held.localOrder, held.origin)) ||
 				hasNewerCopy(effect.entity, operation.entityId, record, newer));
 		// Somebody else changed the row while the write was out. Only the server knows which came
@@ -4526,7 +4557,7 @@ export function createStore(
 		const obsolete: string[] = [];
 		const journaled = await persisted!.recover();
 		for (const item of journaled) {
-			const { id, name, raw, order } = item;
+			const { id, name, raw, order, passed } = item;
 			const write = journal.writes.find((each) => each.name === name);
 			if (write) {
 				try {
@@ -4535,7 +4566,9 @@ export function createStore(
 						ownerValidated(journaled) && 'input' in item
 							? item.input
 							: await parse(write.input, raw);
-					recovered.push(operationFor(id, write, input, raw, 'uncertain'));
+					const operation = operationFor(id, write, input, raw, 'uncertain');
+					if (passed) operation.passedBy = PASSED;
+					recovered.push(operation);
 					continue;
 				} catch {
 					// A compatible build may still recover this operation during the grace period.

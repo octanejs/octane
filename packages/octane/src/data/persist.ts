@@ -129,6 +129,8 @@ export interface Journaled {
 	readonly name: string;
 	/** What the caller passed, which the write's schema validates again on recovery. */
 	readonly raw: unknown;
+	/** A later write to the record was confirmed, so the edit no longer shows. */
+	readonly passed?: true;
 }
 
 const MB = 1024 * 1024;
