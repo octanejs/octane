@@ -761,7 +761,9 @@ active. A refresh then could miss an edit made before the source subscribes.
 - Only confirmed values are saved. Values saved under another output schema
   shape or `version` are discarded unread; values that fail validation on
   restore are discarded.
-- Reads and views normally restore first and fetch only if needed. Set
+- Reads and views normally restore first and fetch only if needed. If a change
+  makes the read out of date before storage answers, it fetches at once. The
+  saved value then shows, as stale, only if that request fails. Set
   `restore: 'concurrent'` on a read or view when it must start one live
   request immediately, even if storage is slow. A valid cached value can show
   while that request runs, but a late restore cannot replace its accepted live
