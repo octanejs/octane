@@ -48,7 +48,7 @@ import {
 	TRANSITION_JOURNAL,
 } from './drivers.js';
 import { renderBlock } from './signal-owners.js';
-import { releaseHeldTransition, type ScheduledVisibilityOwner } from './suspense.js';
+import type { ScheduledVisibilityOwner } from './suspense.js';
 import {
 	EFFECT_BODY_DEPTH,
 	CURRENT_EFFECT_PHASE,
@@ -945,7 +945,7 @@ export function settleTurns(): void {
 			wait.stops.delete(stop);
 			// A boundary that this render no longer reached holds nothing any more.
 			if (stop !== wait.owner && (stop as TrySlot).hiddenDom === null && !waitsAt(stop)) {
-				releaseHeldTransition(stop as TrySlot);
+				SCHEDULED_VISIBILITY_DRIVER?.release?.(stop as TrySlot);
 				(stop as TrySlot).pendingThenable = null;
 			}
 		}

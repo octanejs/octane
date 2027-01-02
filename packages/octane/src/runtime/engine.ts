@@ -339,6 +339,7 @@ import {
 } from './block.js';
 import {
 	type findScheduledVisibilityOwner,
+	type releaseHeldTransition,
 	handleStepError,
 	findHiddenActivity,
 	findTryHandler,
@@ -2666,6 +2667,7 @@ export interface ScheduledVisibilityDriver {
 	holdsNativeRead: typeof holdsNativeRead | null;
 	reveal: typeof attemptHiddenReveal | null;
 	visible: typeof renderVisibleTry | null;
+	release: typeof releaseHeldTransition | null;
 	// A hidden Activity's re-hide and re-render, set by activityBlock
 	// (ensureActivityVisibilityDriver) before it hides one. A Suspense boundary
 	// reaches them only through a hidden Activity it found, so roots that never
