@@ -1770,7 +1770,8 @@ Transitions that update the same state stay entangled and commit together, with
 only the latest value rendered, as do the boundaries a single transition suspends.
 So do the transitions of one `useTransition` in a root, which share one `isPending`.
 A transition over several roots shows in each of them once that root has its data,
-and `isPending` falls when every root shows it. React also commits all transitions
+or in all of them together if it also writes a signal, and `isPending` falls when
+every root shows it. React also commits all transitions
 of one event together. Octane keeps them independent, unless one component's render
 suspends with both of them.
 React has ten transition lanes and reuses them past ten, which can entangle
@@ -1924,7 +1925,9 @@ no previously visible content for those boundaries to preserve.
 
 `setTransitionFallbackTimeout(ms)` is an Octane extension for applications that
 want a finite deadline. After that deadline, the pending fallback replaces the
-visible primary while `isPending` remains true. `getTransitionFallbackTimeout()`
+visible primary while `isPending` remains true. Boundaries that wait for one
+transition, or for transitions of one `useTransition`, still reveal together, so a
+fallback can outlast its own data. `getTransitionFallbackTimeout()`
 returns `Infinity` by default; setting `Infinity` restores the no-timeout policy
 for subsequent holds.
 
