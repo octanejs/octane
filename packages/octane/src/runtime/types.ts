@@ -868,9 +868,8 @@ export interface OffscreenCapture {
 
 // A target has one effective ref binding; array refs remain one composite value.
 // If render-phase replays queue several identities for the same target, the last
-// canceled attach is the manifest's current ref and therefore the only one the
-// hide walk can attempt to detach.
-export type UncommittedRefAttaches = Map<Element | FragmentInstance, any>;
+// canceled attach is the manifest's current ref.
+export type UncommittedRefAttaches = WeakMap<Element | FragmentInstance, any>;
 
 export interface HydrateSlot {
 	__kind: 'hydrateBlockSlot';

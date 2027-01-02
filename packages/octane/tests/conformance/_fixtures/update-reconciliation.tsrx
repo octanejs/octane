@@ -702,6 +702,27 @@ export function FiniteLayoutChain(props) @{
 	<span id="finite-layout-step">{step as number}</span>
 }
 
+/** A layout chain whose updates run while its component renders. */
+export function FiniteMixedChain(props) @{
+	const [step, setStep] = useState(0);
+	const [derived, setDerived] = useState(-1);
+	if (derived !== step) setDerived(step);
+	useLayoutEffect(() => {
+		if (step < props.limit) setStep((value: number) => value + 1);
+	}, [derived]);
+	<span>{`${step}:${derived}`}</span>
+}
+function WaitingChainError(props) @{
+	<p>{(props.message + use(props.text)) as string}</p>
+}
+/** No @pending around a @catch that waits for data. */
+export function ChainInWaitingCatch(props) @{
+	@try {
+		<props.Chain limit={props.limit} />
+	} @catch (error) {
+		<WaitingChainError message={(error as Error).message} text={props.text} />
+	}
+}
 export function OneStepLayoutUpdate() @{
 	const [step, setStep] = useState(0);
 	useLayoutEffect(() => {

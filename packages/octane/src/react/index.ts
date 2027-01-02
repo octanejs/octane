@@ -174,8 +174,8 @@ const hostedRefDriver: Parameters<typeof installHostedRefDriver>[0] = {
 			for (; i < queue.length; i++) retainSkippedRef(queue[i]);
 		}
 	},
-	discardSubtree(root, uncommitted) {
-		if (skippedRefs !== null) discardSubtreeRefAttachesFrom(skippedRefs, root, uncommitted);
+	discardSubtree(root) {
+		if (skippedRefs !== null) discardSubtreeRefAttachesFrom(skippedRefs, root);
 	},
 	finishRetirement(roots) {
 		if (skippedRefs === null || skippedRefs.length === 0) return;
