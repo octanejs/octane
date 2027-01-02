@@ -127,3 +127,25 @@ export function SearchesPage(props: { remote: Remote }) @{
 		<Card id="card" remote={props.remote} />
 	</main>
 }
+
+/** Its own state and its own `useTransition`. Its title comes from `root.render`. */
+export function TitlePage(props: { title?: string; remote: Remote }) @{
+	const [tab, setTab] = useState('first');
+	const [pending, start] = useTransition();
+	props.remote.set.tab = setTab;
+	props.remote.start = start;
+	<main>
+		<h1>{pending ? 'pending' : 'idle'}</h1>
+		<h2>{(props.title ?? 'old title') as string}</h2>
+		<ul>
+			@for (const row of ROWS; key row) {
+				<Row remote={props.remote} />
+			}
+		</ul>
+		@try {
+			<Results tab={tab} remote={props.remote} />
+		} @pending {
+			<p>{'loading'}</p>
+		}
+	</main>
+}

@@ -6,6 +6,7 @@ import {
 	CardPage,
 	PanelPage,
 	SearchesPage,
+	TitlePage,
 	type Remote,
 } from './_fixtures/transition-waiting-root.tsrx';
 
@@ -15,7 +16,7 @@ afterEach(() => vi.restoreAllMocks());
 // The render that shows isPending falling is then dropped, and the root renders
 // again when the data arrives.
 describe('a transition that starts while the whole page waits for data', () => {
-	function open(Page: (props: { remote: Remote }) => unknown) {
+	function open(Page: (props: { remote: Remote; title?: string }) => unknown) {
 		// Each row takes 6 ms of a simulated clock. A slice is 5 ms long.
 		let time = performance.now();
 		vi.spyOn(performance, 'now').mockImplementation(() => time);
@@ -36,6 +37,7 @@ describe('a transition that starts while the whole page waits for data', () => {
 		root.render(Page as any, { remote });
 		return {
 			remote,
+			show: (title: string) => root.render(Page as any, { remote, title }),
 			answer: (key: string) => wait(key).resolve(`${key} data`),
 			text: () =>
 				[...container.querySelectorAll('h1, h2, p')].map((node) => node.textContent).join(', '),
@@ -60,9 +62,9 @@ describe('a transition that starts while the whole page waits for data', () => {
 	});
 
 	// No act(), as in a browser. The clock runs the work that is due, but no timers.
-	async function openWithClock() {
+	async function openWithClock(Page: Parameters<typeof open>[0] = CardPage) {
 		const clock = installTestClock();
-		const { remote, answer, text, unmount } = open(CardPage);
+		const { remote, show, answer, text, unmount } = open(Page);
 		const step = async (action: () => void) => {
 			action();
 			await clock.advance(0);
@@ -70,6 +72,7 @@ describe('a transition that starts while the whole page waits for data', () => {
 		await step(() => {});
 		return {
 			remote,
+			show,
 			answer,
 			step,
 			text: async () => {
@@ -164,5 +167,19 @@ describe('a transition that starts while the whole page waits for data', () => {
 		await act(() => answer('second'));
 		expect(text()).toBe('idle, second, second data, left data, count 1, right data');
 		unmount();
+	});
+
+	// Its last render goes with one of the transition that waits, which is dropped.
+	it('ends, although another one of the same component still waits', async () => {
+		const { remote, show, answer, step, text, close } = await openWithClock(TitlePage);
+		try {
+			await step(() => startTransition(() => remote.set.tab('second')));
+			await step(() => flushSync(() => remote.start(() => show('new title'))));
+			expect(await text()).toBe('idle, new title, first data');
+			await step(() => answer('second'));
+			expect(await text()).toBe('idle, new title, second data');
+		} finally {
+			close();
+		}
 	});
 });

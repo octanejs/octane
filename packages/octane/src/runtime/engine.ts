@@ -6321,6 +6321,11 @@ function useTransitionImpl(
 		// finishes; publish() ignores a disposed block, and the batch releases the
 		// reference when its Action settles. No unmount-time cleanup is needed.
 	}
+	if (s.tentative) {
+		// A render that is dropped hasn't shown this falling edge.
+		journalRootProperty(s, 'isPending', true);
+		journalRootProperty(s, 'tentative', false);
+	}
 	if (s.fell !== null) {
 		// The falling edge belongs to its transition. If this render suspends, the
 		// transition waits with it: the drop rolls its updates back too. A root that
