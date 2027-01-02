@@ -22,6 +22,8 @@ interface Api {
 	set: (next: Partial<State>) => void;
 	/** The data of the waiting component arrives. */
 	answer: () => void;
+	/** What other code does after the element has rendered and before the commit. */
+	library: () => void;
 	log: string[];
 }
 
@@ -65,7 +67,7 @@ const children: Record<string, { source: string; page: string; editors: number }
 
 const source = (form: string, kids: string, first: State) =>
 	`import { createElement, Suspense, use, useEffect, useLayoutEffect, useRef, useState } from 'octane';
-export const api = { log: [] }; let data; const Tag = 'div';
+export const api = { log: [], library: () => {} }; let data; const Tag = 'div';
 const load = () => (data ??= new Promise((resolve) => (api.answer = () => resolve('data'))));
 function Editor() {
 	const input = useRef(null);
@@ -74,12 +76,13 @@ function Editor() {
 	return <input title="editor" ref={input} />;
 }
 function Slow() { return <b>{use(load())}</b>; }
+function Library() { api.library(); return null; }
 function Card({ children }) { return <section>{children}</section>; }
 function Pane({ s }) { if (s.raw) return <div id="el" ${HTML} />; return <div id="el">${kids}</div>; }
 export function App() {
 	const [s, set] = useState(${JSON.stringify(first)});
 	api.set = (next) => set((old) => ({ ...old, ...next }));
-	return <main><Suspense fallback={<em>loading</em>}>${form.replace('$', () => kids)}<u>{s.n}</u></Suspense></main>;
+	return <main><Suspense fallback={<em>loading</em>}>${form.replace('$', () => kids)}<u>{s.n}</u><Library n={s} /></Suspense></main>;
 }`;
 
 describe.each([['development'], ['production']])('raw HTML and children (%s)', (mode) => {
@@ -171,6 +174,21 @@ describe.each([['development'], ['production']])('raw HTML and children (%s)', (
 			expect(input.value).toBe('typed');
 			expect(document.activeElement).toBe(input);
 		});
+
+		for (const [name, kids] of Object.entries(children))
+			it(`${name}, as other code adds and moves nodes before the commit`, async () => {
+				await start(form, kids.source, true);
+				const dialog = document.createElement('dialog');
+				const el = element();
+				const node = el.firstChild!;
+				api.library = () => {
+					dialog.append(node);
+					el.append(document.createElement('hr'));
+				};
+				await set({ raw: false });
+				expect(shown()).toBe(kids.page);
+				expect(node.parentNode).toBe(dialog);
+			});
 
 		it('takes the raw HTML back while the children wait', async () => {
 			await start(form, '<Editor /><Slow />', true);

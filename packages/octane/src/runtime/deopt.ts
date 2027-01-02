@@ -2341,6 +2341,7 @@ export function hostStringTagBody(d: ElementDescriptor, block: Block): void {
 function unmountHostChildren(block: Block, el: Element): void {
 	const slot = block.slots[0];
 	const { ownerHost, borrowed } = slot;
+	if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(slot);
 	if ((el as any)[DANGER_HTML_ACTIVE] === true) slot.ownerHost = slot.borrowed = null;
 	disposeReturnSlot(block, slot);
 	slot.ownerHost = ownerHost;

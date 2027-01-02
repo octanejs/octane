@@ -1717,7 +1717,7 @@ function rawHtmlOwnsSlot(
 		leaveRawHtml(host, state);
 		return false;
 	}
-	if (host[DANGER_HTML_LEAVES] !== undefined) return false;
+	if (host[DANGER_HTML_LEAVES] === ROOT_RENDER_TRANSACTION) return false;
 	if (value != null) throw dangerHtmlChildrenError();
 	if (
 		state !== undefined &&
