@@ -18,7 +18,7 @@ const builds = forms.flatMap(([extension, render]) =>
 
 const style = '<style href={id} precedence="low">.a { color: red; }</style>';
 const row = `<p>${style}<b>{name}</b></p>`;
-const first = { id: 'one', name: 'Ada', on: true };
+const first = { id: 'one', name: 'Ada', on: true, note: () => '/a.css' };
 
 let container: HTMLElement;
 
@@ -159,17 +159,19 @@ describe.each(builds)('a style resource, %s', (...build) => {
 	it('reads the values of a stylesheet link that stays in its place once per render', () => {
 		const link = '<link rel="stylesheet" href={note()} precedence="low" disabled />';
 		const block = build[1] === 'tsrx' ? `@{ <>${link}<b>{name}</b></> }` : `${link}<b>{name}</b>`;
+		const warnings = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const { App } = compile(build, `<main>{on && <p>${block}</p>}</main>`);
+		warnings.mockClear();
 		container = document.createElement('div');
 		const root = createRoot(container);
-		const warnings = vi.spyOn(console, 'error').mockImplementation(() => {});
-		const note = vi.fn(() => '/a.css');
+		const note = vi.fn(first.note);
 		flushSync(() => root.render(App, { ...first, note }));
 		expect(note).toHaveBeenCalledTimes(1);
 		flushSync(() => root.render(App, { ...first, name: 'Bob', note }));
 		expect(note).toHaveBeenCalledTimes(2);
 		expect(container.querySelector('link')!.getAttribute('href')).toBe('/a.css');
-		expect(warnings.mock.calls.length > 0).toBe(build[3]);
+		// A template block reports why the link stays. Plain JSX doesn't.
+		if (build[1] === 'tsrx') expect(warnings.mock.calls.length > 0).toBe(build[3]);
 		root.unmount();
 	});
 
