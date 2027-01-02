@@ -922,8 +922,7 @@ function renderGroup(group: TransitionActionBatch): void {
 		if (request !== -1 || stops.has(owner))
 			retryRootRequest(owner, stops.has(owner) ? owner.generation : request);
 	// isPending falls with that render, not before it.
-	for (const { batch } of waits)
-		if (!batch.pendingHolds) retryTransitionBatch(batch, false, true);
+	for (const { batch } of waits) if (!batch.pendingHolds) retryTransitionBatch(batch, false, true);
 }
 
 /** Render what waits at a suspended root now. */
@@ -1322,9 +1321,15 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 	);
 	const generation = request ? owner.generation : -1;
 	for (const batch of batches)
-		holdAttempt(transaction, batch, holders, true, batch === requestBatch ? generation : -1);
+		holdAttempt(
+			transaction,
+			batch,
+			holders,
+			true,
+			requestBatch === null || batch === requestBatch ? generation : -1,
+		);
 	// The request's transition can still render its hook updates in other roots.
-	if (request && (requestBatch === null || !batches.includes(requestBatch)))
+	if (request && (requestBatch === null ? batches.length === 0 : !batches.includes(requestBatch)))
 		holdAttempt(
 			transaction,
 			requestBatch ?? finishedTransition(),
