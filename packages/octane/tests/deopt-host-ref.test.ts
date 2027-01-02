@@ -1,7 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { mount } from './_helpers';
 import { createElement, flushSync } from '../src/index.js';
-import { RefHost } from './_fixtures/deopt-host-ref.tsrx';
+import {
+	RefBetweenElements,
+	RefHost,
+	RefInFragment,
+	RefInHooklessComponent,
+	RefOrNothing,
+} from './_fixtures/deopt-host-ref.tsrx';
 
 // Regression: a value-position host descriptor (`{cond ? <span ref={r}/> : null}`) goes through
 // the de-opt renderer. When the node is removed (or its ref changes), the object/callback ref
@@ -34,6 +40,51 @@ describe('de-opt host descriptor refs are detached on removal', () => {
 
 		expect(calls.at(-1)).toBeNull(); // callback invoked with null on removal
 		m.unmount();
+	});
+});
+
+// Regression: these parts have no Block of their own. The ref was queued without an owner, so
+// the whole page failed at its first render ("reading 'disposed'").
+describe('a ref on an element in a fragment inside a condition', () => {
+	const pages = { RefInFragment, RefOrNothing, RefBetweenElements, RefInHooklessComponent };
+
+	describe.each(Object.entries(pages))('%s', (_name, Page: any) => {
+		it('sets an object ref at the first render, and follows the element', () => {
+			const r: { current: Element | null } = { current: null };
+			const m = mount(Page, { show: true, long: true, r });
+			expect(r.current).toBe(m.find('#d'));
+			for (const next of [{ long: false }, { long: true }, { show: false }, { long: true }]) {
+				m.update(Page, { show: true, long: true, r, ...next });
+				expect(r.current).toBe(m.container.querySelector('#d'));
+			}
+			expect(r.current).not.toBeNull();
+			m.unmount();
+			expect(r.current).toBeNull();
+		});
+
+		it('sets it when an update shows the element', () => {
+			const r: { current: Element | null } = { current: null };
+			const m = mount(Page, { show: false, long: true, r });
+			expect(r.current).toBeNull();
+			m.update(Page, { show: true, long: true, r });
+			expect(r.current).toBe(m.find('#d'));
+			m.unmount();
+		});
+
+		it('calls a callback ref once the element is on the page, and its cleanup once', () => {
+			const log: string[] = [];
+			const r = (el: Element | null) => {
+				log.push(`${el?.id} ${el?.isConnected}`);
+				return () => log.push('cleanup');
+			};
+			const m = mount(Page, { show: true, long: true, r });
+			m.update(Page, { show: true, long: true, r });
+			expect(log).toEqual(['d true']);
+			m.update(Page, { show: false, long: true, r });
+			expect(log).toEqual(['d true', 'cleanup']);
+			m.unmount();
+			expect(log).toEqual(['d true', 'cleanup']);
+		});
 	});
 });
 

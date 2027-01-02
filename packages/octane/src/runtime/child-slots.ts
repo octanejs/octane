@@ -120,6 +120,7 @@ import {
 	sharesBlockBoundary,
 	freshSlotEnd,
 	settleFreshSlot,
+	owningBlock,
 } from './branches.js';
 import {
 	warnMissingListKey,
@@ -1165,7 +1166,7 @@ export function childSlot(
 				const node = HOST_RECONCILE!(
 					prev,
 					value as ElementDescriptor & { type: string },
-					parentBlock,
+					owningBlock(parentBlock),
 					deoptChildNamespace(domParent),
 				);
 				if (node !== prev) {
@@ -1219,7 +1220,7 @@ export function childSlot(
 			const node = HOST_RECONCILE!(
 				prev,
 				value as ElementDescriptor & { type: string },
-				parentBlock,
+				owningBlock(parentBlock),
 				deoptChildNamespace(domParent),
 			);
 			if (node !== prev) {
