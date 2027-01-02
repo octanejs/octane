@@ -1468,7 +1468,7 @@ function recordSingleRoot({ block, before }: SingleRootContent): void {
  * The start of the content a single root added between `before` and `last`:
  * its one element, or the pair around a branch that suspended inside its own.
  */
-function singleRootStart(before: Node | null, last: Node): Node {
+export function singleRootStart(before: Node | null, last: Node): Node {
 	if (last.nodeType !== 8) return last;
 	return (before === null ? last.parentNode!.firstChild : before.nextSibling)!;
 }
