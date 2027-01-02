@@ -2484,3 +2484,57 @@ export function DeferredMemoRowsApp(props: {
 		<DeferredMemoRowList large={show} workMs={props.workMs} />
 	</section>
 }
+
+export interface RemovedRevealControls {
+	outer: (promise: Promise<string>) => void;
+	inner: (promise: Promise<string>) => void;
+	removePage: () => void;
+	setCount: (count: number) => void;
+}
+
+/** A page with nested `@pending`s, and a counter beside it. */
+export function RemovedRevealApp(props: { controls: RemovedRevealControls }) @{
+	const [shown, setShown] = useState(true);
+	props.controls.removePage = () => setShown(false);
+	<main>
+		@if (shown) {
+			@try {
+				<section>
+					<RemovedRevealLoader {...props} name="outer" />
+					@try {
+						<div>
+							<RemovedRevealRow label="row" />
+							<RemovedRevealLoader {...props} name="inner" />
+							<RemovedRevealRow label="row" />
+						</div>
+					} @pending {
+						<p>{'loading part '}</p>
+					}
+				</section>
+			} @pending {
+				<p>{'loading page '}</p>
+			}
+		}
+		<RemovedRevealCounter {...props} />
+	</main>
+}
+
+function RemovedRevealLoader(props: { controls: RemovedRevealControls; name: 'outer' | 'inner' }) @{
+	const [promise, setPromise] = useState<Promise<string> | null>(null);
+	props.controls[props.name] = setPromise;
+	<RemovedRevealRow label={promise ? use(promise) : props.name} />
+}
+
+function RemovedRevealCounter(props: { controls: RemovedRevealControls }) @{
+	const [count, setCount] = useState(0);
+	props.controls.setCount = setCount;
+	<div>
+		@for (const id of [1, 2, 3]; key id) {
+			<RemovedRevealRow label={`count ${count}`} />
+		}
+	</div>
+}
+
+function RemovedRevealRow(props: { label: string }) @{
+	<p>{`${props.label} ` as string}</p>
+}

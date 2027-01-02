@@ -4,10 +4,11 @@ import * as ServerRT from 'octane/server';
 import { loadCompiledFixtureSource } from '../_server-fixture.js';
 
 // The compiler builds a keyed, `noscript`, or parser-repaired host as a
-// descriptor rather than a template. A child `@{ … }` block inside one must
-// render exactly as it does under an ordinary host, on the client and the
-// server: a render-only block is transparent grouping, and a setup-bearing block
-// is its own render scope that keeps hook state across parent updates.
+// descriptor rather than a template. Hosts below a component in returned JSX are
+// descriptors too. A child `@{ … }` block inside one must render exactly as it
+// does under an ordinary host, on the client and the server: a render-only block
+// is transparent grouping, and a setup-bearing block is its own render scope that
+// keeps hook state across parent updates.
 
 type Props = Record<string, unknown>;
 type Modules = ReturnType<typeof load>;
@@ -40,7 +41,7 @@ function ${prefix}SetupNested(${PARAMS}) { return <div class="wrap">${o}${SETUP}
 			`export function ${form}(props: { id: number; label: string }) @{ <div class="list"><Host${form} {...props} /></div> }
 export function Plain${form}(props: { id: number; label: string }) @{ <div class="list"><Ref${form} {...props} /></div> }`,
 	).join('\n');
-	return `import { Fragment, useState } from 'octane';
+	return `import { Fragment, Suspense, useState } from 'octane';
 function Box({ children }: { children: any }) @{
 	<em>{children}</em>
 }
@@ -181,6 +182,38 @@ const HOSTS: {
 		close: '</Box></p>',
 		html: (inner) => `<p class="row"><em>${inner}</em></p>`,
 		keyed: true,
+		hydrates: true,
+	},
+	{
+		name: 'an element in a component',
+		open: '<Box><section>',
+		close: '</section></Box>',
+		html: (inner) => `<em><section>${inner}</section></em>`,
+		keyed: false,
+		hydrates: true,
+	},
+	{
+		name: 'a fragment deep in a component',
+		open: '<Box><section><u><>',
+		close: '<i /></></u></section></Box>',
+		html: (inner) => `<em><section><u>${inner}<i></i></u></section></em>`,
+		keyed: false,
+		hydrates: true,
+	},
+	{
+		name: 'another block in a component',
+		open: '<Box><section><i />@{ <u>',
+		close: '</u> }</section></Box>',
+		html: (inner) => `<em><section><i></i><u>${inner}</u></section></em>`,
+		keyed: false,
+		hydrates: true,
+	},
+	{
+		name: 'an element in Suspense',
+		open: '<Suspense fallback="wait"><section>',
+		close: '</section></Suspense>',
+		html: (inner) => `<section>${inner}</section>`,
+		keyed: false,
 		hydrates: true,
 	},
 	{

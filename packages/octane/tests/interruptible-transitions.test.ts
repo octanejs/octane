@@ -49,6 +49,7 @@ import {
 	PreemptedMemoOwnerApp,
 	PreemptedProviderApp,
 	PreemptedThemeReader,
+	RemovedRevealApp,
 	SlicedCatchCapturedWorkApp,
 	SharedOwnerApp,
 	SlicedTransitionApp,
@@ -72,6 +73,7 @@ import {
 	type PreemptedCondControls,
 	type PreemptedMemoOwnerControls,
 	type PreemptedProviderControls,
+	type RemovedRevealControls,
 	type SlicedListControls,
 	type SuspenseSliceControls,
 } from './_fixtures/interruptible-transitions.tsrx';
@@ -2343,6 +2345,40 @@ describe('interruptible transitions', () => {
 		} finally {
 			setTransitionFallbackTimeout(previousTimeout);
 		}
+	});
+
+	it('applies a transition after a page that showed its data in several slices is removed', async () => {
+		// Every look at the clock uses up the budget of a slice.
+		let now = 0;
+		vi.spyOn(performance, 'now').mockImplementation(() => (now += 6));
+		const controls = {} as RemovedRevealControls;
+		const { container } = mount(RemovedRevealApp, { controls });
+		const shown = () =>
+			[...container.querySelector('main')!.children]
+				.filter((element) => (element as HTMLElement).style.display !== 'none')
+				.map((element) => element.textContent)
+				.join('')
+				.trim();
+		await act(async () => startTransition(() => controls.setCount(1)));
+		expect(shown()).toBe('outer row inner row count 1 count 1 count 1');
+
+		const outer = Promise.withResolvers<string>();
+		const inner = Promise.withResolvers<string>();
+		flushSync(() => {
+			controls.outer(outer.promise);
+			controls.inner(inner.promise);
+		});
+		expect(shown()).toBe('loading page count 1 count 1 count 1');
+		await act(() => {
+			outer.resolve('first');
+			inner.resolve('second');
+		});
+		expect(shown()).toBe('first row second row count 1 count 1 count 1');
+
+		flushSync(() => controls.removePage());
+		expect(shown()).toBe('count 1 count 1 count 1');
+		await act(async () => startTransition(() => controls.setCount(2)));
+		expect(shown()).toBe('count 2 count 2 count 2');
 	});
 
 	it('commits urgent updates on a disjoint sibling without preempting or re-rendering a paused transition', async () => {

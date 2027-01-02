@@ -2086,7 +2086,8 @@ function handleVisibleTryThrow(
 	}
 	if (isHostContextRequest(renderError) || isAdoptionControl(renderError)) throw renderError;
 	if (isSuspenseException(renderError)) {
-		if (state.propagateSuspense) throw renderError;
+		// Its @catch waits. The next boundary shows that.
+		if (state.propagateSuspense || state.branch === 0) throw renderError;
 		handleSuspense(state, renderError.thenable, block, journalCheckpoint);
 	} else {
 		// Without a @catch the error only passes through, and a retry of the
@@ -2359,7 +2360,7 @@ function wrapVisibleTrySlice(
 				throw error;
 			}
 			if (isSuspenseException(error)) {
-				if (state.propagateSuspense) {
+				if (state.propagateSuspense || state.branch === 0) {
 					restoreSiblings();
 					throw error;
 				}

@@ -1331,8 +1331,9 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 		},
 	);
 
-	// The root puts back what was there before the @catch, and keeps nothing of its error.
-	it('logs the error of a cleanup once if the root waits for its @catch and there is no onCaughtError', async () => {
+	// The page stays as it was until the @catch has its data, as in React. The @catch then shows the
+	// error of the cleanup, so the one it replaces is logged.
+	it('logs the first error once if the root waits for the @catch and there is no onCaughtError', async () => {
 		const error = new Error('cleanup-boom');
 		const api = { fail() {}, remove() {}, hide() {} };
 		const data = Promise.withResolvers<string>();
@@ -1351,12 +1352,12 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			await act(() => flushSync(() => api.hide()));
 			expect(visibleText(container)).toBe('parts loading');
 			await act(async () => startTransition(() => api.fail()));
-			expect(visibleText(container)).toBe('loading');
-			expect(errSpy.mock.calls).toEqual([[error]]);
+			expect(visibleText(container)).toBe('parts loading');
 			await act(() => data.resolve('data'));
+			expect(visibleText(container)).toBe('content|ready|data');
 			await act(() => details.resolve('details'));
-			expect(visibleText(container)).toBe('content|ready|');
-			expect(errSpy).toHaveBeenCalledTimes(1);
+			expect(visibleText(container)).toBe('details');
+			expect(errSpy.mock.calls).toEqual([[new Error('render-boom')]]);
 		} finally {
 			root.unmount();
 		}

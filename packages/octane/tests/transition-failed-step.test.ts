@@ -6,6 +6,7 @@ import {
 	BasketPage,
 	HostedPage,
 	LeavePage,
+	NotePage,
 	OrderPage,
 	Page,
 	PartsPage,
@@ -42,6 +43,8 @@ async function mountPage(options: Options, Component = Page, props = {}) {
 		start: (update: () => void) => void;
 		parts: Record<'picture' | 'rating' | 'stock', (failed: string) => void>;
 		setBasket: (basket: string) => void;
+		setNote: (note: Promise<string>) => void;
+		setVisits: (visits: number) => void;
 		setDetails: (details: string | Promise<string>) => void;
 		setTitle: (title: string) => void;
 		setPrice: (price: string) => void;
@@ -152,6 +155,42 @@ describe('a fallback mounted by a failed transition', () => {
 		// Without a @pending, onCaughtError gets the error twice. React reports it once.
 		if (options.pending) expect(caught).toEqual(['no price']);
 	});
+
+	it.each([1, 2].flatMap((steps) => [0, 1].map((visits) => ({ steps, visits }))))(
+		'keeps the state of a part that waits next to it: step $steps, $visits visits',
+		async ({ steps, visits }) => {
+			const note = loading();
+			const { text, load } = loading();
+			const { page, uncaught, fail, visible } = await mountPage({ near: text }, NotePage);
+			await act(async () => page.setNote(note.text));
+			await fail(steps);
+			if (visits) await act(async () => page.setVisits(visits));
+			expect(visible()).toBe(`updating. visits ${visits}. loading note.`);
+			await act(async () => note.load('note'));
+			expect(visible()).toBe(`updating. visits ${visits}. title old. price 10. note.`);
+			await act(async () => load('sorry:'));
+			expect(visible()).toBe(`idle. visits ${visits}. sorry: no price.`);
+			expect(uncaught).toEqual([]);
+		},
+	);
+
+	it.each(['before', 'after'])(
+		'an ordinary update repairs a part whose @catch waits, %s the data next to it is there',
+		async (order) => {
+			const note = loading();
+			const { text, load } = loading();
+			const { page, caught, uncaught, fail, visible } = await mountPage({ near: text }, NotePage);
+			await act(async () => page.setNote(note.text));
+			await fail(1);
+			if (order === 'after') await act(async () => note.load('note'));
+			await act(async () => page.setPrice('12'));
+			expect(visible()).toContain(order === 'after' ? 'price 12. note.' : 'loading note.');
+			await act(async () => note.load('note'));
+			await act(async () => load('sorry:'));
+			expect(visible()).toBe('idle. visits 0. title old. price 12. note.');
+			expect({ caught, uncaught }).toEqual({ caught: [], uncaught: [] });
+		},
+	);
 
 	/** The time of a step is up each time a fallback next to the part starts to render. */
 	function runOutInFallback(page: Options) {

@@ -2029,6 +2029,8 @@ export function beginTransitionSlice(origin: Block | null, paused?: PausedTransi
 	const start = paused?.startedAt ?? (origin === null ? now : (SLICE_STARTS?.get(origin) ?? now));
 	if (!paused && origin !== null) SLICE_STARTS?.delete(origin);
 	SLICE_UNWIND.length = 0;
+	// A reveal that pauses inside a resumed slice belongs to that slice's entry.
+	if (ROOT_SUSPENSE) PENDING_PAUSED_REVEAL = null;
 	SLICE_BAILED_BLOCKS = paused?.bailedBlocks ?? null;
 	sliceStartCtxEpoch = EPOCH_CELL.value;
 	inhibitedYielded = false;
