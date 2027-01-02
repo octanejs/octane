@@ -656,6 +656,8 @@ export interface Operation {
 	peerReceipt?: { readonly confirmed: boolean; readonly value: unknown };
 	/** Store sequence when the write was made here, then when it was sent, or announced by another tab. */
 	madeSeq: number;
+	/** Its place among the writes, which never changes. Recovered ones have none: they come first. */
+	place: number;
 	/** Owner order of the write's dispatch, when available. */
 	after?: number;
 	/** Dispatch time for comparison with local publications, which have no owner request. */
@@ -1164,6 +1166,7 @@ export function createStore(
 	const lastNames = new WeakMap<Read<any, any>, Set<string>>();
 	let operations: Operation[] = [];
 	let sequence = 0;
+	let places = 0;
 	// A read can discover an entity name only after its reply validates.
 	type Invalidation = {
 		seq: number;
@@ -1411,7 +1414,7 @@ export function createStore(
 
 	/** The edits to apply to a read's value, in submission order. */
 	const editsOf = ({ lacks }: Entry) =>
-		lacks?.length ? [...lacks, ...operations].sort((a, b) => a.madeSeq - b.madeSeq) : operations;
+		lacks?.length ? [...lacks, ...operations].sort((a, b) => a.place - b.place) : operations;
 
 	function shows(operation: Operation, entry: Entry): boolean {
 		if (operation.status !== 'confirmed') return true;
@@ -4607,6 +4610,7 @@ export function createStore(
 			gate: null,
 			status,
 			madeSeq,
+			place: 0,
 			sentAt: undefined,
 			settledSeq: 0,
 			undecided: new Map(),
@@ -4670,6 +4674,7 @@ export function createStore(
 				attemptId: id,
 			});
 		const { effect } = write;
+		operation.place = ++places;
 		operations.push(operation);
 		touchEdit(operation);
 		// A durable write is in the journal before it can reach the server.
@@ -5581,6 +5586,7 @@ export function createStore(
 		},
 		wireEntry,
 		follow(operation) {
+			operation.place = ++places;
 			operations.push(operation);
 			if (operation.status === 'uncertain') missedReceipt(operation);
 			const { effect } = operation.write;

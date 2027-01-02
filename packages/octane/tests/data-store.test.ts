@@ -17,6 +17,7 @@ import {
 	write,
 	type DataReply,
 	type DataStore,
+	type PersistOptions,
 	type ReadHandle,
 	type Transport,
 	type Write,
@@ -1630,7 +1631,7 @@ describe('octane/data store', () => {
 		});
 
 		/** Three todos on a server that applies a write at once, and answers a read, as it was when asked, on `reply()`. */
-		function slowReads() {
+		function slowReads(persist?: PersistOptions) {
 			const clock = installTestClock();
 			const server = {
 				rows: ['a', 'b', 'c'].map((id) => ({ id, title: id, done: false })),
@@ -1641,6 +1642,7 @@ describe('octane/data store', () => {
 			};
 			const loads: { reply(): Promise<void> }[] = [];
 			const store = createDataStore({
+				persist,
 				transport: async ({ kind, name, input, operationId }) => {
 					if (kind === 'write') await server.queue;
 					const { rows, refusal } = server;
@@ -1808,6 +1810,58 @@ describe('octane/data store', () => {
 			expect(loads).toHaveLength(2);
 			await loads[1]!.reply();
 			expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+		});
+
+		it.each(['list', 'view'])(
+			'shows the last of three quick edits in an early %s while the second one is on its way',
+			async (kind) => {
+				const { clock, server, loads, store, overdue, todosAs } = slowReads();
+				const list = todosAs(kind);
+				await overdue(list);
+				const [first, second] = [0, 1].map(() => Promise.withResolvers<void>());
+				server.queue = first!.promise;
+				const edits = ['first', 'second', 'third'].map((title) =>
+					store.write(renameTodo, { id: 'a', title }),
+				);
+				await clock.advance(0);
+				server.queue = second!.promise;
+				first!.resolve();
+				await edits[0];
+				await clock.advance(0);
+				await loads[1]!.reply();
+				const title = () => list.getSnapshot().value!.find(({ id }) => id === 'a')!.title;
+				expect(title()).toBe('third');
+				second!.resolve();
+				await Promise.all(edits);
+				expect(title()).toBe('third');
+			},
+		);
+
+		it('lists two new records as they were made, although the first is saved before it is sent', async () => {
+			const receipt = read({
+				name: 'receipt',
+				input: schema<{ operationId: string }>((value) => !!value),
+				output: schema<{ applied: boolean }>((value) => !!value),
+			});
+			const { loads, store, overdue, todosAs } = slowReads({
+				storage: memoryStorage(),
+				partition: 'ada',
+				key: 'a session secret of at least sixteen bytes',
+				journal: { writes: [addTodo], receipt },
+			});
+			const list = todosAs('list');
+			list.subscribe(() => {});
+			// The store reads its journal before it loads anything.
+			await vi.waitFor(() => expect(loads).toHaveLength(1));
+			await overdue(list);
+			await Promise.all([
+				store.write(addTodo, { title: 'first' }),
+				store.write(addNumbered, { title: 'second' }),
+			]);
+			expect(loads).toHaveLength(2);
+			await loads[1]!.reply();
+			const titles = list.getSnapshot().value!.map(({ title }) => title);
+			expect(titles).toEqual(['a', 'b', 'c1', 'first', 'second']);
 		});
 
 		it('keeps a record that no longer matches off a view once no other view holds it', async () => {
