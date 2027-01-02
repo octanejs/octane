@@ -29,7 +29,7 @@ declare const __OCTANE_PROFILE_ENABLED__: boolean;
 
 interface NativeReadRefHost {
 	/** Reuse current ref manifests after a superseding root commits. */
-	replayRefs(capture: object, owner: PublicationOwner): boolean;
+	replayRefs(capture: object, owner: PublicationOwner): void;
 	refDisposed(entry: object): boolean;
 }
 
@@ -40,7 +40,7 @@ export interface NativeReadRefTracker {
 	deferredRefEntries(owner: PublicationOwner): ReadonlyMap<object, object> | undefined;
 	clear(owner: PublicationOwner): void;
 	prune(owner: PublicationOwner): void;
-	replay(capture: object, owner: PublicationOwner): boolean;
+	replay(capture: object, owner: PublicationOwner): void;
 }
 
 export function createNativeReadRefTracker(host: NativeReadRefHost): NativeReadRefTracker {
@@ -261,7 +261,7 @@ export interface NativeReadPublications {
 	deferredRefEntries(owner: PublicationOwner): ReadonlyMap<object, object> | undefined;
 	clearDeferredRefs(owner: PublicationOwner): void;
 	pruneDeferredRefs(owner: PublicationOwner): void;
-	replayDeferredRefs(capture: object, owner: PublicationOwner): boolean;
+	replayDeferredRefs(capture: object, owner: PublicationOwner): void;
 }
 
 /**
@@ -321,7 +321,7 @@ export function createNativeReadPublications(
 			refs?.prune(owner);
 		},
 		replayDeferredRefs(capture, owner) {
-			return refs !== null && refs.replay(capture, owner);
+			refs?.replay(capture, owner);
 		},
 	};
 }

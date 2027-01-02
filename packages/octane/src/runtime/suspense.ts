@@ -47,9 +47,9 @@ import type {
 	SlotNext,
 	ViewTransitionProps,
 	Phase,
+	RefAttach,
 	SuspenseRefEntry,
 	OffscreenCapture,
-	UncommittedRefAttaches,
 	TrySlot,
 	TryHandler,
 	FailedMode,
@@ -80,6 +80,7 @@ import {
 	BAGS_STAGED,
 	CLIENT_CACHE_DRIVER,
 	setSliceState,
+	UNATTACHED_REFS,
 } from './drivers.js';
 import {
 	ACTIVITY_SLOTS_USED,
@@ -100,7 +101,7 @@ import {
 	takeNativeFreshArm,
 	renderBlock,
 } from './signal-owners.js';
-import { blockSubtreeDisposed } from './refs.js';
+import { blockSubtreeDisposed, markRefUnattached } from './refs.js';
 import { sliceUnwindLength, truncateSliceUnwind, wrapSliceBoundary } from './transitions.js';
 import {
 	VIEW_TRANSITION_DRIVER,
@@ -109,6 +110,7 @@ import {
 	type RootRenderFrame,
 	journalUndo,
 	journalRootProperty,
+	journalRootSlot,
 	rollbackRootRender,
 	tickTransitionCount,
 	actScopeDepth,
@@ -1347,6 +1349,8 @@ export function errorBlock(
 /** Mount the boundary's try body, or its catch arm when the body throws. */
 function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | null): void {
 	if (state.block !== null) {
+		// If the content has to wait, the root puts the @catch back.
+		journalRootSlot(state);
 		const previous = state.block;
 		state.block = null;
 		unmountBlock(previous);
@@ -2414,6 +2418,8 @@ export function mountTry(state: TrySlot, claimsRetryOwners = false): void {
 	state.stagedCapture = null;
 	state.stagedEffectDeps = null;
 	state.detachedRefs = null;
+	// If a render that waits is dropped, what shows now comes back.
+	if (state.block !== null) journalRootSlot(state);
 	// Fresh start. If there's leftover state from a prior cycle (e.g. after
 	// catch reset), clear it first. Compare `block` against the tryBlock we are
 	// about to unmount so a visible try body isn't sent through unmountBlock a
@@ -2942,10 +2948,8 @@ function hideTryContentAndMountPendingInner(
 function parkPrimary(state: TrySlot, persistent: Block): void {
 	// A ref mounted before the suspending sibling queued an attach but has not
 	// reached the commit phase. The fallback commit must discard that work;
-	// reveal will enumerate the primary's current manifests and attach them. The
-	// exact canceled pairs also tell the detach walk which current refs never
-	// committed, without retaining a witness for every callback ref in the app.
-	const uncommittedRefs = discardSubtreeRefAttaches(persistent);
+	// reveal will enumerate the primary's current manifests and attach them.
+	if (REF_ATTACH_DRIVER) discardSubtreeRefAttaches(persistent);
 	// Inside a primary whose hide already detached it, nothing here is attached
 	// (React skips the disappear pass for an Offscreen hidden by an ancestor).
 	// Take the reveal sentinel with the hide itself, not the deferred action:
@@ -2964,7 +2968,7 @@ function parkPrimary(state: TrySlot, persistent: Block): void {
 	// write schedules the next transaction. The capture also drops this action
 	// if an enclosing render is abandoned before any lifecycle work runs.
 	const action = () => {
-		deactivateSuspensePrimary(state, persistent, uncommittedRefs);
+		deactivateSuspensePrimary(state, persistent);
 		if (CATCH_ARM_ENABLED && state.branch === 0) return revealCaughtTry(state);
 	};
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
@@ -3021,11 +3025,14 @@ export function hideCatchArm(state: TrySlot | ErrorSlot, caught: Block): void {
 	}
 }
 
-function deactivateSuspensePrimary(
-	state: TrySlot,
-	persistent: Block,
-	uncommittedRefs: UncommittedRefAttaches,
-): void {
+/** Whether hidden content owns this ref. Showing that content attaches it. */
+export function holdHiddenRef(entry: RefAttach): boolean {
+	if (findSuspenseHiddenTry(entry.block) === null) return false;
+	markRefUnattached(entry);
+	return true;
+}
+
+function deactivateSuspensePrimary(state: TrySlot, persistent: Block): void {
 	if (
 		blockSubtreeDisposed(persistent) ||
 		state.tryBlock !== persistent ||
@@ -3047,12 +3054,15 @@ function deactivateSuspensePrimary(
 	if (state.detachedRefs === null) {
 		// Claim skipped hosted refs only when this hide commits. A speculative
 		// fallback can roll back and leave teardown responsible for those refs.
-		if (HOSTED_REF_DRIVER) HOSTED_REF_DRIVER.discardSubtree(persistent, uncommittedRefs);
+		if (HOSTED_REF_DRIVER) HOSTED_REF_DRIVER.discardSubtree(persistent);
 		state.detachedRefs = [];
 		// Nested hidden primaries already own their detach. Current visible arms
 		// and the canceled-attach index prevent double detaches or phantom refs.
-		if (REF_ATTACH_DRIVER)
-			detachRegisteredSubtreeRefs(persistent, state.detachedRefs, true, false, uncommittedRefs);
+		if (REF_ATTACH_DRIVER) {
+			// The writes of this commit can queue more attaches.
+			discardSubtreeRefAttaches(persistent);
+			detachRegisteredSubtreeRefs(persistent, state.detachedRefs, true, false);
+		}
 	}
 	if (
 		blockSubtreeDisposed(persistent) ||
@@ -3061,7 +3071,7 @@ function deactivateSuspensePrimary(
 	)
 		return;
 	// A ref callback may have synchronously rendered this hidden primary again.
-	if (REF_ATTACH_DRIVER) discardSubtreeRefAttaches(persistent, uncommittedRefs);
+	if (REF_ATTACH_DRIVER) discardSubtreeRefAttaches(persistent);
 }
 
 /** Mount the current @pending helper without changing the preserved try body. */
@@ -3460,15 +3470,25 @@ export function renderWithEffectReconnect(
  * therefore never authoritative. At reveal, enumerate the committed manifests
  * and attach exactly the refs in the subtree's current visible branches.
  */
-export function queueCurrentHiddenRefs(state: TrySlot): void {
-	if (!REF_ATTACH_DRIVER || state.detachedRefs === null || state.tryBlock === null) return;
+function queueCurrentHiddenRefs(state: TrySlot): void {
+	// Also if there are no refs yet: the content can have some when it's hidden again.
 	state.detachedRefs = null;
+	if (!REF_ATTACH_DRIVER || UNATTACHED_REFS === null || state.tryBlock === null) return;
 	const refs: SuspenseRefEntry[] = [];
 	collectVisibleSubtreeRefs(state.tryBlock, refs);
 	for (let i = 0; i < refs.length; i++) {
 		const entry = refs[i];
-		REF_ATTACH_DRIVER(entry.scope, entry.ref, entry.el);
+		if (UNATTACHED_REFS.get(entry.el) === entry.ref)
+			REF_ATTACH_DRIVER(entry.scope, entry.ref, entry.el);
 	}
+}
+
+/** A root render queues them after its writes, which can still change the ref of a spread. */
+export function queueHiddenRefs(state: TrySlot): void {
+	const transaction = ROOT_RENDER_TRANSACTION;
+	if (transaction !== null && !transaction.aborted)
+		transaction.ops.push(queueCurrentHiddenRefs, state);
+	else queueCurrentHiddenRefs(state);
 }
 
 /**
@@ -3698,7 +3718,9 @@ function listenForResume(owner: ResumeOwner, thenable: TrackedThenable<any>): vo
 }
 
 function requestReset(state: TrySlot | ErrorSlot): void {
-	if (state.parentBlock.disposed || state.branch !== 0) return;
+	if (state.parentBlock.disposed || state.branch > 0) return;
+	// The content waits behind the @catch. It can have a new request by now.
+	if (state.branch < 0) return scheduleRender(state.parentBlock);
 	if (KEEP_FAILED_DRIVER && (state as TrySlot).tryBlock) {
 		// The error hasn't shown yet, so the kept content only renders again, as in React.
 		HIDDEN_UPDATES++;
