@@ -11,6 +11,8 @@ import {
 	EffectBoundary,
 	ResetsAtOnce,
 	Nested,
+	ReloadInCatch,
+	ReloadInErrorBoundary,
 	StatefulInside,
 	ChildrenBoundaryHost,
 } from './_fixtures/try-catch.tsrx';
@@ -60,6 +62,63 @@ describe('tryBlock — render errors', () => {
 		expect(resets).toHaveLength(2);
 		expect(resets[1]).toBe(resets[0]);
 		r.unmount();
+	});
+});
+
+// Without a @pending, the error stays until the content has its data, as in React.
+describe.each([
+	['@try', ReloadInCatch],
+	['ErrorBoundary', ReloadInErrorBoundary],
+] as const)('reset() in %s, when the content has to load again', (_name, Page) => {
+	/** Shows the error of a failed request. Each click on its button starts a new one. */
+	async function openFailed(press: (reset: () => void) => void) {
+		const requests: PromiseWithResolvers<string>[] = [];
+		const ask = () => requests.push(Promise.withResolvers<string>());
+		ask();
+		const page = mount(Page, {
+			request: () => requests.at(-1)!.promise,
+			again: (reset: () => void) => {
+				ask();
+				press(reset);
+			},
+		});
+		await act(() => requests[0].reject(new Error('first')));
+		expect(page.html()).toContain('first');
+		return { page, requests };
+	}
+
+	it.each([
+		['an ordinary update', (reset: () => void) => reset()],
+		['flushSync', (reset: () => void) => flushSync(reset)],
+		['a transition', (reset: () => void) => startTransition(reset)],
+	])('shows the content once the data is there (%s)', async (_how, press) => {
+		const { page, requests } = await openFailed(press);
+		try {
+			await act(() => page.click('button'));
+			expect(page.find('button').textContent).toBe('first');
+
+			await act(() => requests[1].resolve('orders'));
+			expect(page.findAll('button')).toHaveLength(0);
+			expect(page.find('.ok').textContent).toBe('orders');
+		} finally {
+			page.unmount();
+		}
+	});
+
+	it('shows the new error, and its button works again', async () => {
+		const { page, requests } = await openFailed((reset) => reset());
+		try {
+			await act(() => page.click('button'));
+			await act(() => requests[1].reject(new Error('second')));
+			expect(page.find('button').textContent).toBe('second');
+
+			await act(() => page.click('button'));
+			await act(() => requests[2].resolve('orders'));
+			expect(page.findAll('button')).toHaveLength(0);
+			expect(page.find('.ok').textContent).toBe('orders');
+		} finally {
+			page.unmount();
+		}
 	});
 });
 
