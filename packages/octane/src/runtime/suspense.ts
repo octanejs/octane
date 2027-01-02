@@ -109,6 +109,7 @@ import {
 	type RootRenderFrame,
 	journalUndo,
 	journalRootProperty,
+	journalRootSlot,
 	rollbackRootRender,
 	tickTransitionCount,
 	actScopeDepth,
@@ -1351,6 +1352,8 @@ export function errorBlock(
 /** Mount the boundary's try body, or its catch arm when the body throws. */
 function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | null): void {
 	if (state.block !== null) {
+		// If the content has to wait, the root puts the @catch back.
+		journalRootSlot(state);
 		const previous = state.block;
 		state.block = null;
 		unmountBlock(previous);
@@ -2469,6 +2472,8 @@ export function mountTry(state: TrySlot, claimsRetryOwners = false): void {
 	state.stagedCapture = null;
 	state.stagedEffectDeps = null;
 	state.detachedRefs = null;
+	// If a render that waits is dropped, what shows now comes back.
+	if (state.block !== null) journalRootSlot(state);
 	// Fresh start. If there's leftover state from a prior cycle (e.g. after
 	// catch reset), clear it first. Compare `block` against the tryBlock we are
 	// about to unmount so a visible try body isn't sent through unmountBlock a
@@ -2745,6 +2750,15 @@ export function releaseHeldTransition(state: TrySlot): void {
 	}
 }
 
+/** Whether an outer boundary shows its fallback, even while a retry renders its content. */
+function isBehindFallback(block: Block | null): boolean {
+	for (; block !== null; block = block.parentBlock) {
+		const slot = block.rare?.trySlot;
+		if (slot !== undefined && slot.tryBlock === block && slot.branch === 2) return true;
+	}
+	return false;
+}
+
 export function handleSuspense(
 	state: TrySlot,
 	thenable: TrackedThenable<any>,
@@ -2777,7 +2791,9 @@ export function handleSuspense(
 	//   - branch === 1: the try body (not @pending / @catch) is the visible arm.
 	//   - hiddenDom === null: that DOM is live and visible, not already hidden
 	//     behind a committed fallback.
-	// Both together guarantee the prior committed DOM is on screen and untouched.
+	//   - no outer boundary shows its fallback. A hold here would drop the retry
+	//     of that outer content, and the transition's update with it.
+	// Together they guarantee the prior committed DOM is on screen and untouched.
 	// For `use(thenable)` / `useSuspenseQuery` the suspend is thrown during the
 	// descendant's setup BEFORE it patches any of its own JSX (the body aborts
 	// before its childSlot/componentSlot commit), so no committed DOM was
@@ -2789,7 +2805,13 @@ export function handleSuspense(
 	// An urgent render supersedes the pending transition, even when it also
 	// suspends. The fallback must become visible and the old pending cue end.
 	const isTransition = mode === 'transition';
-	if (isTransition && state.hasResolved && state.branch === 1 && state.hiddenDom === null) {
+	if (
+		isTransition &&
+		state.hasResolved &&
+		state.branch === 1 &&
+		state.hiddenDom === null &&
+		!isBehindFallback(state.parentBlock)
+	) {
 		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileCount(ProfileCounter.BOUNDARY_HOLD);
 		// The body got part of the way through patching this boundary before the
@@ -2853,7 +2875,10 @@ export function handleSuspense(
 	// their state intact — React's committed-state-preserved-while-suspended
 	// contract. (The transition HOLD path keeps content visible and does NOT
 	// come here, so its effects correctly stay live.)
-	if (!isTransition) releaseHeldTransition(state);
+	// A hold from before the outer fallback showed ends here too: behind it, the
+	// boundary no longer keeps anything.
+	if (!isTransition || (state.transitionHeld && isBehindFallback(state.parentBlock)))
+		releaseHeldTransition(state);
 	hideTryContentAndMountPending(state, thenable);
 }
 
@@ -3738,7 +3763,9 @@ function listenForResume(owner: ResumeOwner, thenable: TrackedThenable<any>): vo
 function requestReset(state: TrySlot | ErrorSlot): void {
 	// The @catch may still wait for data. Its message must not show after the reset.
 	if (ROOT_SUSPENSE) WAITING_ERRORS.delete(state);
-	if (state.parentBlock.disposed || state.branch !== 0) return;
+	if (state.parentBlock.disposed || state.branch > 0) return;
+	// The content waits behind the @catch. It can have a new request by now.
+	if (state.branch < 0) return scheduleRender(state.parentBlock);
 	if (KEEP_FAILED_DRIVER && (state as TrySlot).tryBlock) {
 		// The error hasn't shown yet, so the kept content only renders again, as in React.
 		HIDDEN_UPDATES++;
@@ -4345,7 +4372,8 @@ export function handleRenderError(block: Block, err: any, mode = block.currentRe
 		let b: Block | null = block;
 		while (b) {
 			const h = b.rare?.suspenseHandler;
-			if (h) {
+			// A @catch doesn't wait in its own @try, but in the next boundary.
+			if (h && b.rare!.trySlot?.branch !== 0) {
 				h(err.thenable, block, mode);
 				return;
 			}
@@ -4356,7 +4384,7 @@ export function handleRenderError(block: Block, err: any, mode = block.currentRe
 			external(err.thenable);
 			return;
 		}
-		if (suspendRootRender(block, err)) return;
+		if (suspendRootRender(block, err, mode)) return;
 		throw err;
 	}
 	if (CATCH_ARM_ENABLED) {
