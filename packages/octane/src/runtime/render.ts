@@ -837,6 +837,8 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 	const keptDeferred = block.pendingDeferred;
 	const keptEpoch = QUEUE_REINDEX_EPOCH;
 	const episode: number | undefined = (block as any).__warmEpisode;
+	// repeatsInputs, read once: an ordinary render makes no call for it.
+	const repeats = ROOT_SUSPENSE ? RESUME_REPLAY || UNCHANGED_TRY !== null : false;
 	let missedUpdate = false;
 	if (ROOT_SUSPENSE) {
 		if (!continuesParentTree) {
@@ -865,7 +867,7 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 		// update began has a higher number than the boundary above it. What the
 		// update did not reach before it suspended has a lower one: it missed the
 		// update, so it renders with new inputs.
-		if (repeatsInputs() && episode !== undefined) {
+		if (repeats && episode !== undefined) {
 			if (episode > CURRENT_WARM_EPISODE || (block === UNCHANGED_TRY && !RESUME_REPLAY))
 				CURRENT_WARM_EPISODE = episode;
 			else missedUpdate = episode < CURRENT_WARM_EPISODE;
@@ -881,9 +883,7 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 	// to the old inputs, and a shifted call would otherwise take another call's
 	// thenable. An urgent pass over a queued transition reads committed cells and
 	// leaves the update queued, so it still replays.
-	const replayUpdate = ROOT_SUSPENSE
-		? repeatsInputs() && block.pending && keepsTransition === null
-		: false;
+	const replayUpdate = repeats && block.pending && keepsTransition === null;
 	const enclosingReplay = RESUME_REPLAY;
 	const enclosingTry = UNCHANGED_TRY;
 	if (replayUpdate) endReplay(block);
@@ -937,7 +937,12 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 		const depsVerified = block.$$ctxDepsEpoch === EPOCH_CELL.value;
 		const direct = block.$$ctxDirect;
 		if (direct !== null) {
-			if (repeatsInputs() && !depsVerified && CONTEXT_DEPENDENCIES.directChanged(block, episode))
+			if (
+				repeats &&
+				!replayUpdate &&
+				!depsVerified &&
+				CONTEXT_DEPENDENCIES.directChanged(block, episode)
+			)
 				endReplay(block);
 			// Native refreshes retain Hydrate props. Save context invalidation before
 			// replacing its reads so memo-wrapped boundaries cannot preserve stale HTML.

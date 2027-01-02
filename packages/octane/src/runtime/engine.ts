@@ -6009,8 +6009,8 @@ function useSyncExternalStoreImpl<T>(
 		// A component that never appeared has no subscription, so no update told it. This
 		// counts once per update around it: some stores change all the time.
 		if (
-			repeatsInputs() &&
 			!Object.is(value, inst.rendered) &&
+			repeatsInputs() &&
 			(CURRENT_BLOCK as any).__warmEpisode <= (CURRENT_BLOCK!.parentBlock as any)?.__warmEpisode
 		)
 			endReplay(CURRENT_BLOCK!);
