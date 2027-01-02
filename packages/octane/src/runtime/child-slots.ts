@@ -1045,7 +1045,8 @@ export function childSlot(
 		state.end = end;
 	}
 
-	if (PORTAL_CHILD && PORTAL_CHILD(state, value, parentBlock, domParent, hydration)) return;
+	if (PORTAL_CHILD && PORTAL_CHILD(state, value, parentBlock, domParent, hydration, upgradeArmed))
+		return;
 
 	// Arrays, iterables, Fragment descriptors, and a lone explicitly-keyed
 	// element share one keyed-list regime. Keeping a keyed single child in this
