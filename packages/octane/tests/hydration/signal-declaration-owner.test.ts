@@ -1809,4 +1809,85 @@ export function App(props) @{
 			}
 		},
 	);
+
+	// A page that stands beside the provider, in the same component, isn't below it.
+	it.each(
+		MODES.flatMap((mode) =>
+			Object.entries({
+				'a provider in returned JSX': `function Layout(props) {
+ return <main>{props.page ? <Page key={props.page} show={props.show} /> : null}<Theme value="a">{props.header ?? props.children}</Theme></main>;
+}`,
+				'a compiled context': `function Layout(props) @{
+ <main>
+  @if (props.page) { <Page key={props.page} show={props.show} /> }
+  <CompiledContext context={Made} value="a" children={props.header ?? props.children} />
+ </main>
+}`,
+				'an inline <Hydrate>': `function Layout(props) {
+ return <main>{props.page ? <Page key={props.page} show={props.show} /> : null}<Hydrate when={load()} split={false}>{props.header ?? props.children}</Hydrate></main>;
+}`,
+			}).flatMap(([frame, layout]) =>
+				[false, true].map((reads) => ({ frame, layout, reads, ...mode })),
+			),
+		),
+	)(
+		'updates one in the children that a page beside $frame shows there, read before: $reads ($name)',
+		async ({ layout, reads, ...mode }) => {
+			const view = await mountClient(
+				`import { CompiledContext, createCompiledContext, createContext, Hydrate, useState } from 'octane';
+import { load } from 'octane/hydration';
+import { signal$ } from 'octane/signals';
+import { useHeader } from './header';
+const Theme = createContext('none');
+const Made = createCompiledContext('none');
+function Header(props) @{
+ useHeader(props.show, props.children);
+ <i>header</i>
+}
+function Page(props) @{
+ const count$ = signal$(10);
+ <section>
+  <Header show={props.show}><output>{count$.get() as string}</output></Header>
+  <button class="page" onClick={() => count$.set(count$.get() + 1)}>add</button>
+ </section>
+}
+${layout}
+export function App(props) @{
+ const count$ = signal$(3);
+ const [header, show] = useState(null);
+ <div>
+  <Layout page={props.page} header={header} show={show}>
+   <output>{(props.reads ? count$.get() : 'app') as string}</output>
+  </Layout>
+  <button class="app" onClick={() => count$.set(count$.get() + 1)}>add</button>
+ </div>
+}`,
+				mode,
+				{ reads, page: 'first' },
+				{
+					'./header': `import { useLayoutEffect } from 'octane';
+export function useHeader(show, children) {
+ useLayoutEffect(() => {
+  show(() => children);
+  return () => show(null);
+ }, []);
+}`,
+				},
+			);
+			try {
+				for (const page of ['first', 'second']) {
+					view.update({ page });
+					expect(view.texts()).toEqual(['10']);
+					view.click('.page');
+					expect(view.texts()).toEqual(['11']);
+				}
+				view.update({ page: null });
+				expect(view.texts()).toEqual([reads ? '3' : 'app']);
+				view.click('.app');
+				expect(view.texts()).toEqual([reads ? '4' : 'app']);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
 });
