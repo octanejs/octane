@@ -18,7 +18,7 @@ const builds = forms.flatMap(([extension, render]) =>
 
 const style = '<style href={id} precedence="low">.a { color: red; }</style>';
 const row = `<p>${style}<b>{name}</b></p>`;
-const first = { id: 'one', name: 'Ada', on: true };
+const first = { id: 'one', name: 'Ada', on: true, note: () => '/a.css' };
 
 let container: HTMLElement;
 
@@ -46,7 +46,7 @@ function compile(
 		`const line = (id, name) => ${row};`,
 		`function Box({ children }) ${render('<section>{children}</section>')}`,
 		`function Slot({ content }) ${render('<section>{content}</section>')}`,
-		`export function App({ id, name, on }) ${render(body, setup)}`,
+		`export function App({ id, name, on, note }) ${render(body, setup)}`,
 	].join('\n');
 	const id = `/virtual/style-resource-in-jsx.${extension}`;
 	const runtimeModules: Record<string, CompiledFixtureModule> = {};
@@ -109,6 +109,9 @@ describe.each(builds)('a style resource, %s', (...build) => {
 		['an element with a key', `<main key="main">${row}</main>`],
 		['an SVG', `<main><svg><g>${style}</g></svg><b>{name}</b></main>`],
 		['an SVG in a condition', `<main>{on && <svg><g>${style}</g></svg>}<b>{name}</b></main>`],
+		['an element with a spread', `<main><p {...{ title: id }}>${style}</p><b>{name}</b></main>`],
+		['an element with a spread in a condition', `<main>{on && <p {...{ title: id }}>${style}</p>}<b>{name}</b></main>`], // prettier-ignore
+		['an element whose spread has children', `<main><p {...{ children: 'no' }}>${style}</p><b>{name}</b></main>`], // prettier-ignore
 	];
 	if (build[1] === 'tsrx') {
 		places.push(
@@ -152,6 +155,25 @@ describe.each(builds)('a style resource, %s', (...build) => {
 			page.unmount();
 		});
 	}
+
+	it('reads the values of a stylesheet link that stays in its place once per render', () => {
+		const link = '<link rel="stylesheet" href={note()} precedence="low" disabled />';
+		const block = build[1] === 'tsrx' ? `@{ <>${link}<b>{name}</b></> }` : `${link}<b>{name}</b>`;
+		const warnings = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { App } = compile(build, `<main>{on && <p>${block}</p>}</main>`);
+		warnings.mockClear();
+		container = document.createElement('div');
+		const root = createRoot(container);
+		const note = vi.fn(first.note);
+		flushSync(() => root.render(App, { ...first, note }));
+		expect(note).toHaveBeenCalledTimes(1);
+		flushSync(() => root.render(App, { ...first, name: 'Bob', note }));
+		expect(note).toHaveBeenCalledTimes(2);
+		expect(container.querySelector('link')!.getAttribute('href')).toBe('/a.css');
+		// A template block reports why the link stays. Plain JSX doesn't.
+		if (build[1] === 'tsrx') expect(warnings.mock.calls.length > 0).toBe(build[3]);
+		root.unmount();
+	});
 
 	it('goes from a <Hydrate> in a condition to the head', async () => {
 		const body = `<main>{on && <Hydrate when={load()}>${row}</Hydrate>}</main>`;

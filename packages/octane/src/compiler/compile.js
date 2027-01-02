@@ -1478,7 +1478,8 @@ function hasOnlyDefinitelyNullishJsxChildren(children) {
 	for (const child of children || []) {
 		if (!child) continue;
 		if (child.type === 'JSXText' && /^\s*$/.test(child.value)) continue;
-		if (child.type === 'JSXStyleElement') continue;
+		// A scoped style leaves nothing behind, but a style resource has to be planned.
+		if (child.type === 'JSXStyleElement' && headResourceKind(child) === null) continue;
 		if (
 			child.type === 'JSXExpressionContainer' &&
 			isSideEffectFreeDefinitelyNullishJsxExpression(child.expression)
@@ -27257,8 +27258,9 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 			}
 		} else if (headResourceKind(child) === 'style') {
 			newChildren.push(extractFragment(child, ctx, holeProps, childNs));
-		} else if (t === 'HeadHoist') {
-			// From a block that prepareSetupValueDirective has normalized.
+		} else if (t === 'HeadHoist' && child.resourceDiagnostic === undefined) {
+			// From a block that prepareSetupValueDirective has normalized. A diagnostic only
+			// reports the link beside it, whose values are extracted there.
 			newChildren.push({ ...child, element: extractFragment(child.element, ctx, holeProps) });
 		} else if (t === 'Fragment' || t === 'JSXFragment') {
 			// A fragment nested inside the returned fragment shares the hoisted
