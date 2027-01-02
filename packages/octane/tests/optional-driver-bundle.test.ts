@@ -6925,8 +6925,9 @@ export async function run(container) {
 		container.querySelector('#p5t-card-a').textContent,
 		container.querySelector('#p5t-card-b').textContent,
 	];
-	container.querySelector('#p5t-card-a').click();
-	await new Promise((r) => setTimeout(r, 40));
+	const first = container.querySelector('#p5t-card-a');
+	first.click();
+	for (let i = 0; i < 200 && first.textContent === before[0]; i++) await new Promise((r) => setTimeout(r, 10));
 	const after = [
 		container.querySelector('#p5t-card-a').textContent,
 		container.querySelector('#p5t-card-b').textContent,
@@ -7018,7 +7019,7 @@ export async function run(container) {
 	const whileSuspended = container.querySelector('#p5t-late-out');
 	// Mutating the writable signal read before suspension triggers retry via retainNativeRetryReads.
 	flushSync(() => container.querySelector('#p5t-fast').click());
-	await new Promise((r) => setTimeout(r, 40));
+	for (let i = 0; i < 200 && !container.querySelector('#p5t-late-out'); i++) await new Promise((r) => setTimeout(r, 10));
 	const afterFast = container.querySelector('#p5t-late-out')?.textContent ?? null;
 	root.unmount();
 	return {
