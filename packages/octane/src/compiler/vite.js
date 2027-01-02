@@ -166,24 +166,26 @@ function independentWidgetManifest(context, bundle, clientBuildId) {
 		return styles;
 	};
 	const widgets = {};
+	const shared = new Set();
 	for (const sourceChunk of chunks) {
 		for (const sourceModuleId of Object.keys(sourceChunk.modules ?? {})) {
 			const templates = context.getModuleInfo(sourceModuleId)?.meta?.[INDEPENDENT_WIDGETS_META];
 			if (!Array.isArray(templates)) continue;
 			for (const template of templates) {
 				const part = hydrateBoundaryPathFromId(template.request);
-				const entry = chunks.find((chunk) =>
-					Object.keys(chunk.modules ?? {}).some(
-						(moduleId) =>
-							cleanModuleId(moduleId) === cleanModuleId(sourceModuleId) &&
-							hydrateBoundaryPathFromId(moduleId) === part,
-					),
-				);
+				const isPart = (moduleId) =>
+					cleanModuleId(moduleId) === cleanModuleId(sourceModuleId) &&
+					hydrateBoundaryPathFromId(moduleId) === part;
+				const entry = chunks.find((chunk) => Object.keys(chunk.modules ?? {}).some(isPart));
 				if (entry === undefined) {
 					throw new Error(
 						`Octane independent Hydrate ${JSON.stringify(template.boundaryId)} has no emitted activation chunk.`,
 					);
 				}
+				// Server HTML starts the part by its export, which only a chunk of its own keeps.
+				const owner = entry.facadeModuleId;
+				if (owner === null || (owner !== undefined && !isPart(owner)))
+					shared.add(`${cleanModuleId(sourceModuleId)}?octane-hydrate=${part}`);
 				widgets[template.boundaryId] = {
 					version: 1,
 					boundaryId: template.boundaryId,
@@ -198,6 +200,13 @@ function independentWidgetManifest(context, bundle, clientBuildId) {
 				};
 			}
 		}
+	}
+	if (shared.size > 0) {
+		context.warn(
+			`Independent <Hydrate> parts share a chunk with other code: ${[...shared].join(', ')}. ` +
+				"If a server renders them, they won't react in the browser. To prevent that, keep code splitting on and leave such ids out of your chunk groups: `codeSplitting: { includeDependenciesRecursively: false, groups: [{ test: (id) => !id.includes('octane-hydrate=') && …, … }] }`. " +
+				'An app that only renders in the browser can ignore this.',
+		);
 	}
 	const records = Object.fromEntries(
 		Object.entries(widgets).sort(([left], [right]) => left.localeCompare(right)),

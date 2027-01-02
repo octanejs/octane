@@ -842,10 +842,12 @@ export function octane(inlineOptions = {}) {
 				if (visitedChunks.has(chunk.fileName)) return;
 				visitedChunks.add(chunk.fileName);
 				for (const [id, module] of Object.entries(chunk.modules)) {
+					// Rolldown's own helpers are in no module's imports.
+					if (id === '\0rolldown/runtime.js') continue;
 					if (module.renderedLength !== 0 && !staticModules.has(id)) {
 						this.error(
 							`Octane hydration chunking would execute an unrelated module early: ${id}. ` +
-								'Keep the hydration entry and its static dependencies separate from user entries.',
+								'It shares a chunk with the code that starts every page. If one of your chunk groups put it there, keep `octane` out of its `test` and use `codeSplitting: { includeDependenciesRecursively: false, groups: […] }`. `manualChunks` has no such setting.',
 						);
 					}
 				}
