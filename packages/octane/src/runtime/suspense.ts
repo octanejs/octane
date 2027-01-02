@@ -1052,13 +1052,16 @@ function clearPassthroughTry(state: TrySlot): void {
  * Place `block`, a new arm of a passthrough boundary. While hydrating, it
  * renders into the boundary's parent without markers of its own. Under a
  * committed parent, or as the fallback that replaces server content (`fresh`),
- * it builds off-document, and its commit appends it as the arm it replaces
- * leaves. It then has a pair of its own, so that it can leave again.
+ * it builds off-document, and its commit appends it to the nearest range around
+ * the boundary as the arm it replaces leaves. It then has a pair of its own, so
+ * that it can leave again, alone or with that range.
  */
 function placePassthroughArm(state: TrySlot | ErrorSlot, block: Block, fresh = false): void {
 	const { parentBlock, domParent } = state;
 	if (!(fresh ? ROOT_RENDER_TRANSACTION !== null : usesFrontier(parentBlock, domParent))) return;
-	const frag = queueFrontier(block, domParent, null);
+	let range: Block | null = parentBlock;
+	while (range !== null && range.endMarker?.parentNode !== domParent) range = range.parentBlock;
+	const frag = queueFrontier(block, domParent, range && range.endMarker);
 	block.parentNode = frag;
 	block.startMarker = frag.appendChild(document.createComment('passthrough'));
 	block.endMarker = frag.appendChild(document.createComment('/passthrough'));
