@@ -45,6 +45,8 @@ import {
 	installMutationEffectDrivers,
 	installPassiveEffectDrivers,
 	CLIENT_CACHE_DRIVER,
+	IDLE_ACTIONS,
+	installIdleActions,
 } from './drivers.js';
 import {
 	WARM_EVER,
@@ -61,8 +63,15 @@ import {
 	scheduleRender,
 	readStateHook,
 	markLayoutSnapshotEffect,
+	journalRootProperty,
 } from './engine.js';
-import { PASSIVE, LAYOUT, INSERTION, checkStoreChanged } from './effects.js';
+import {
+	PASSIVE,
+	LAYOUT,
+	INSERTION,
+	checkStoreChanged,
+	inNestedUpdateCallback,
+} from './effects.js';
 import { type WarmEntry, WARM_MISS, claimWarmMemoRecord, adoptWarmEntry } from './use.js';
 import {
 	type HookUpdate,
@@ -809,8 +818,73 @@ interface ReducerSlot<S, A> extends QueuedCell {
 	dispatch: (action: A) => void;
 	/** Queued actions are reduced by the reducer of the render that folds them. */
 	reducer: (state: S, action: A) => S;
+	/** What `from` and the queue up to `last` come to with `reducer` (dropIdleActions). */
+	reduced: {
+		reducer: (state: S, action: A) => S;
+		from: S;
+		last: HookUpdate | null;
+		value: S;
+	} | null;
 	/** Allocated only for compiler-selected third-tuple consumers. */
 	getter: (() => S) | undefined;
+}
+
+/**
+ * React renders once for an action that changes nothing, and then drops what it rendered. Here
+ * that render would commit. A ref or an effect that is new in every render would run again, and
+ * dispatch again without end. So if only such callbacks have scheduled `block`, this takes back
+ * actions that change no state, as if they had never come. If in doubt, the block renders.
+ */
+export function dropIdleActions(block: Block, alone: boolean): boolean {
+	const { blocks } = IDLE_ACTIONS!;
+	const cells = blocks.get(block) as Set<ReducerSlot<unknown, unknown>> | undefined;
+	const owner = block.idState.renderOwner;
+	if (
+		cells === undefined ||
+		!blocks.delete(block) ||
+		!alone ||
+		// The render reports the loop that it was part of.
+		block.rare?.updateError ||
+		// The reducers can belong to a render that hasn't committed.
+		(owner !== undefined &&
+			(owner.transaction !== null ||
+				(TRANSITION_ROOT_DRIVER && TRANSITION_ROOT_DRIVER.isPaused(owner))))
+	)
+		return false;
+	for (const cell of cells) {
+		const { reducer, last, base: from } = cell;
+		let value = from;
+		for (let update = cell.queue; update !== null; update = update.next) {
+			// A transition's action waits for its own render.
+			if (update.batch !== null) return false;
+			try {
+				value = reducer(value, update.action);
+			} catch {
+				// The render throws it again, for the component's own boundary.
+				return false;
+			}
+		}
+		cell.reduced = { reducer, from, last, value };
+		if (!Object.is(value, cell.value)) return false;
+	}
+	for (const cell of cells) cell.queue = cell.last = cell.reduced = null;
+	return true;
+}
+
+/** The state for this render. It doesn't reduce again what dropIdleActions has reduced. */
+function foldReducerQueue<S, A>(cell: ReducerSlot<S, A>, reducer: (state: S, action: A) => S): S {
+	if (cell.queue === null) return cell.value;
+	const { reduced } = cell;
+	cell.reduced = null;
+	return foldHookQueue(
+		cell,
+		reduced !== null &&
+			reduced.reducer === reducer &&
+			reduced.last === cell.last &&
+			Object.is(reduced.from, cell.base)
+			? () => reduced.value
+			: reducer,
+	);
 }
 
 type ReducerTuple<S, A> = [S, ReducerDispatch<A>, () => S];
@@ -828,10 +902,7 @@ export function useReducer<S, A, I = S>(
 	slot?: HookSlot,
 ): ReducerTuple<S, A> {
 	const s = readReducerHook(reducer, initialArg, initOrSlot, slot);
-	return [
-		s.queue === null ? s.value : foldHookQueue(s, reducer),
-		s.dispatch,
-	] as unknown as ReducerTuple<S, A>;
+	return [foldReducerQueue(s, reducer), s.dispatch] as unknown as ReducerTuple<S, A>;
 }
 
 function readReducerHook<S, A, I>(
@@ -864,6 +935,7 @@ function readReducerHook<S, A, I>(
 		// (`init(initialArg)`). A function passed as `initialArg` in the 2-arg form
 		// is stored as the state value verbatim — it is NOT called.
 		const initVal = init !== undefined ? init(initialArg) : (initialArg as unknown as S);
+		installIdleActions(dropIdleActions);
 		s = {
 			value: initVal,
 			base: initVal,
@@ -880,20 +952,26 @@ function readReducerHook<S, A, I>(
 			// state applies to the actions it receives.
 			dispatch: (action) => {
 				if (block.disposed) return;
-				queueHookUpdate(
-					s!,
-					block,
-					TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null,
-					action,
-					'reducer',
-					slot,
-				);
+				const cell = s!;
+				const batch = TRANSITION_ROOT_DRIVER ? transitionActionBatchForUpdate(block) : null;
+				const { blocks } = IDLE_ACTIONS!;
+				const marked = blocks.get(block);
+				const idle =
+					batch === null &&
+					inNestedUpdateCallback() &&
+					(marked !== undefined || !block.pending) &&
+					(cell.queue === null || marked?.has(cell));
+				queueHookUpdate(cell, block, batch, action, 'reducer', slot);
+				if (idle) blocks.set(block, (marked ?? new Set()).add(cell));
 			},
+			reduced: null,
 			getter: undefined,
 		};
 		ensureHooks(scope).set(slot, s);
 	} else {
-		// Allow reducer reference to update across renders.
+		// Allow reducer reference to update across renders. A dropped render gives it back:
+		// dropIdleActions needs the one that committed.
+		if (s.reducer !== reducer) journalRootProperty(s, 'reducer', s.reducer);
 		s.reducer = reducer;
 	}
 	return s;
@@ -914,11 +992,7 @@ export function __useReducerWithGetter<S, A, I = S>(
 ): ReducerTuple<S, A> {
 	const s = readReducerHook(reducer, initialArg, initOrSlot, slot);
 	const getter = (s.getter ??= () => latestHookValue(s, s.reducer));
-	return [
-		s.queue === null ? s.value : foldHookQueue(s, reducer),
-		s.dispatch as ReducerDispatch<A>,
-		getter,
-	];
+	return [foldReducerQueue(s, reducer), s.dispatch as ReducerDispatch<A>, getter];
 }
 
 export function depsChanged(

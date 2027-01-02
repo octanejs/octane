@@ -36,6 +36,7 @@ import type {
 	EffectEventCell,
 	Scope,
 	Block,
+	QueuedCell,
 	TransitionActionBatch,
 	RootRenderOwner,
 	RootRenderTransaction,
@@ -96,6 +97,7 @@ import {
 	slotStack,
 	slotlessFrames,
 	resolveCustomSlot,
+	dropIdleActions,
 } from './hooks.js';
 import {
 	type TransitionRootDriver,
@@ -723,6 +725,17 @@ export function enableHostDescriptors(): void {
 export let MEMO_BAIL: typeof tryMemoBail | null = null;
 export function installMemoBail(bail: typeof tryMemoBail): void {
 	MEMO_BAIL = bail;
+}
+/**
+ * Blocks that only actions from refs and effects have scheduled (useReducer), with the cells
+ * they're for. `drop` takes the actions back if they change nothing.
+ */
+export let IDLE_ACTIONS: {
+	blocks: Map<Block, Set<QueuedCell>>;
+	drop: typeof dropIdleActions;
+} | null = null;
+export function installIdleActions(drop: typeof dropIdleActions): void {
+	IDLE_ACTIONS ??= { blocks: new Map(), drop };
 }
 export let SIGNAL_CHILD: typeof bindImplicitSignalChild | null = null;
 // A signal binding's commit-time read can find its handle pending since render.

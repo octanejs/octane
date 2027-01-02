@@ -172,6 +172,7 @@ import {
 	BAGS_STAGED,
 	CLIENT_CACHE_DRIVER,
 	UNATTACHED_REFS,
+	IDLE_ACTIONS,
 } from './drivers.js';
 import {
 	ELEMENT_DESCRIPTORS,
@@ -2458,6 +2459,8 @@ export function scheduleRender(
 		CLIENT_CACHE_DRIVER.schedule(block.idState.renderOwner);
 	const deferred = DEFERRED_SPAWN || (renderPhaseSelf && block.currentRenderDeferred);
 	if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.schedulePending(block);
+	// Another update needs the render. An action marks its block again after this call.
+	if (IDLE_ACTIONS) IDLE_ACTIONS.blocks.delete(block);
 	if (block.pending) {
 		// A coalesced hook or store update still needs the body.
 		if (SIGNAL_SCOPE_DERIVED_USED && block.renderStatus === RENDER_CHECK_READS)
@@ -3122,6 +3125,13 @@ function drainQueue(): { err: any } | null {
 			(visibilityOwner !== null || owner?.request)
 		)
 			block.renderStatus = RENDER_INVALID;
+		if (
+			IDLE_ACTIONS &&
+			IDLE_ACTIONS.drop(block, !wasTransition && visibilityOwner === null && !owner?.request)
+		) {
+			block.pendingMode = null;
+			continue;
+		}
 		const freshRootTx = owner !== undefined && owner.transaction === null;
 		const disjointBypass =
 			TRANSITION_ROOT_DRIVER &&
@@ -3372,6 +3382,7 @@ function drainQueue(): { err: any } | null {
 		}
 	}
 	QUEUE.length = 0;
+	if (IDLE_ACTIONS) IDLE_ACTIONS.blocks.clear();
 	QUEUE_REINDEX_EPOCH++;
 	if (HOLDING_ROOT_COMMITS) {
 		// The held commit re-scans these once it lands (commitHeldRootRenders).
