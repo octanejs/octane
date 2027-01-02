@@ -602,6 +602,7 @@ function applyChanges(
 		sequence,
 		viewed,
 		streamRemoval,
+		checkRow,
 		hasNewerCopy,
 		relatedRecord,
 		record,
@@ -894,6 +895,7 @@ function applyChanges(
 		const value = 'put' in change ? change.value : null;
 		const entity = 'put' in change ? change.put : change.remove;
 		const id = 'put' in change ? entity.id(change.value) : change.id;
+		if ('put' in change) checkRow(entity, id, value);
 		names.add(entity.name);
 		const held = holding(entity, id);
 		let disputed = false;

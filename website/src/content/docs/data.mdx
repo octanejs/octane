@@ -1397,6 +1397,11 @@ export function AddBook() @{
   `submit(eventOrFormData)` yourself to send the write through the
   store.
 
+If a field saves as someone types, let it keep its own text, with
+`defaultValue` or `useState`, and only send the writes. A field that
+shows the book's title directly can jump back to an earlier text when
+an update arrives late, and the letters typed since are lost.
+
 If each row has its own form, pass a key to `useForm`. With
 `useForm(removeBook, book.id)`, the pending state and any messages
 belong to the book the reader tried to remove.
