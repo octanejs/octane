@@ -656,7 +656,7 @@ export interface Operation {
 	peerReceipt?: { readonly confirmed: boolean; readonly value: unknown };
 	/** Store sequence when the write was made here, then when it was sent, or announced by another tab. */
 	madeSeq: number;
-	/** Its place among the writes, which never changes. Recovered ones have none: they come first. */
+	/** Its place among the writes, which never changes. Below 0 for one from before a restart. */
 	place: number;
 	/** Owner order of the write's dispatch, when available. */
 	after?: number;
@@ -4546,6 +4546,7 @@ export function createStore(
 		if (retired) return;
 		// Recovered writes were submitted before anything this session submitted.
 		if (recovered.length) {
+			recovered.forEach((operation, i) => (operation.place = i - recovered.length));
 			operations = [...recovered, ...operations];
 			for (const operation of recovered) reachEdit(operation);
 			commitReached();

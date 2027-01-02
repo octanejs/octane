@@ -1648,7 +1648,12 @@ describe('octane/data store', () => {
 					const { rows, refusal } = server;
 					if (kind === 'read') {
 						const { promise, resolve } = Promise.withResolvers<DataReply>();
-						const value = name === firstTodo.name ? { todo: rows[0] } : rows;
+						const value =
+							name === firstTodo.name
+								? { todo: rows[0] }
+								: name === 'receipt'
+									? { applied: true }
+									: rows;
 						loads.push({
 							reply() {
 								resolve({ ok: true, value });
@@ -1837,18 +1842,22 @@ describe('octane/data store', () => {
 			},
 		);
 
+		const durable = (storage: PersistOptions['storage']): PersistOptions => ({
+			storage,
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			journal: {
+				writes: [addTodo, renameTodo],
+				receipt: read({
+					name: 'receipt',
+					input: schema<{ operationId: string }>((value) => !!value),
+					output: schema<{ applied: boolean }>((value) => !!value),
+				}),
+			},
+		});
+
 		it('lists two new records as they were made, although the first is saved before it is sent', async () => {
-			const receipt = read({
-				name: 'receipt',
-				input: schema<{ operationId: string }>((value) => !!value),
-				output: schema<{ applied: boolean }>((value) => !!value),
-			});
-			const { loads, store, overdue, todosAs } = slowReads({
-				storage: memoryStorage(),
-				partition: 'ada',
-				key: 'a session secret of at least sixteen bytes',
-				journal: { writes: [addTodo], receipt },
-			});
+			const { loads, store, overdue, todosAs } = slowReads(durable(memoryStorage()));
 			const list = todosAs('list');
 			list.subscribe(() => {});
 			// The store reads its journal before it loads anything.
@@ -1862,6 +1871,39 @@ describe('octane/data store', () => {
 			await loads[1]!.reply();
 			const titles = list.getSnapshot().value!.map(({ title }) => title);
 			expect(titles).toEqual(['a', 'b', 'c1', 'first', 'second']);
+		});
+
+		it('shows the last of two edits from before a restart, although its receipt comes first', async () => {
+			const storage = memoryStorage();
+			let saved = 0;
+			const persist = durable({
+				...storage,
+				async commit(...changes) {
+					await storage.commit(...changes);
+					saved++;
+				},
+			});
+			const before = createDataStore({ transport: () => new Promise(() => {}), persist });
+			onTestFinished(() => void before.dispose());
+			for (const title of ['first', 'last'])
+				before.write(renameTodo, { id: 'a', title }).catch(() => {});
+			await vi.waitFor(() => expect(saved).toBe(2));
+
+			const { clock, loads, store, todosAs } = slowReads(persist);
+			await vi.waitFor(() => expect(loads).toHaveLength(2));
+			const [first, last] = loads;
+			const list = todosAs('list');
+			list.subscribe(() => {});
+			await vi.waitFor(() => expect(loads).toHaveLength(3));
+			await store.write(addNumbered, { title: 'd' });
+			await clock.advance(2000);
+			expect(loads).toHaveLength(4);
+			await last!.reply();
+			await first!.reply();
+			expect(loads).toHaveLength(4);
+			await loads[3]!.reply();
+			const titles = list.getSnapshot().value!.map(({ title }) => title);
+			expect(titles).toEqual(['last', 'b', 'c', 'd']);
 		});
 
 		it('keeps a record that no longer matches off a view once no other view holds it', async () => {
