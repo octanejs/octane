@@ -614,8 +614,12 @@ export interface Entry {
 	snapshot: ReadSnapshot<any> | null;
 	/** A view entry's span; null for a read and for a view with no value. */
 	span: Span | null;
-	/** A promise identifies the current restore, including when a live reader joins it. */
-	storage: 'unchecked' | 'checked' | Promise<void>;
+	/**
+	 * A promise identifies the current restore, including when a live reader joins it. After an
+	 * `interrupted` one, requests don't wait for storage. It is read again only if one fails, or for
+	 * a paused reader.
+	 */
+	storage: 'unchecked' | 'interrupted' | 'checked' | Promise<void>;
 	/** A concurrent first read can use a restored value. A refresh waits for a live result. */
 	startup: Startup | null;
 	/** The last projection of a read's value, so an unchanged one keeps its identity. */
@@ -3170,11 +3174,11 @@ export function createStore(
 		return disk;
 	}
 
-	function needsStorage(entry: Entry): boolean {
+	function needsStorage(entry: Entry, state: Entry['storage'] = 'unchecked'): boolean {
 		return (
 			!!persisted &&
 			!entry.hasBase &&
-			entry.storage === 'unchecked' &&
+			entry.storage === state &&
 			entry.read.persist &&
 			!memoryOnly?.has(entry.key) &&
 			!rejectedSeeds?.has(entry.key)
@@ -3187,7 +3191,8 @@ export function createStore(
 	}
 
 	function restoreCached(entry: Entry): void {
-		if (entry.paused && !entry.inflight && needsStorage(entry)) void restore(entry, false);
+		if (!entry.paused || entry.inflight) return;
+		if (needsStorage(entry) || needsStorage(entry, 'interrupted')) void restore(entry, false);
 	}
 
 	function subscribePaused(entry: Entry, notify: () => void): () => void {
@@ -3257,7 +3262,7 @@ export function createStore(
 	}
 
 	function restore(entry: Entry, fetch = true): Promise<void> {
-		const starting = entry.storage === 'unchecked';
+		const starting = typeof entry.storage === 'string';
 		const attempt = entry.attempt;
 		const disk = restoreValue(entry);
 		const done = disk.then(() => {
@@ -3282,6 +3287,26 @@ export function createStore(
 		const active = activeLoad(entry, flight);
 		touch(entry);
 		return active;
+	}
+
+	/** Whether the request failed and storage, which the read no longer waits for, is still opening. */
+	const fallingBack = ({ read, startup }: Entry) =>
+		!!startup?.live && read.restore !== 'concurrent';
+
+	/** Read storage beside a live request, or after one that failed. First readers wait for both. */
+	function startStorage(entry: Entry, live: boolean): void {
+		const disk = restoreValue(entry);
+		let wake!: () => void;
+		const promise = new Promise<void>((resolve) => (wake = resolve));
+		const startup: Startup = { promise, wake, pending: true, live, restored: false };
+		entry.startup = startup;
+		const restored = () => {
+			if (retired || entries.get(entry.key) !== entry) return;
+			startup.restored = true;
+			finishStartup(entry, startup);
+			idle(entry);
+		};
+		void disk.then(restored, restored);
 	}
 
 	/** Wake first readers as soon as a confirmed value is available, or both startup paths have settled. */
@@ -3337,19 +3362,17 @@ export function createStore(
 			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', entry);
 			return activeLoad(entry, joined);
 		}
+		// A new request need not wait for storage either.
+		if (fallingBack(entry)) detach(entry);
 		if (entry.startup?.pending) {
 			const joined = entry.startup.promise;
 			if (process.env.NODE_ENV !== 'production') trace.activity(store, 'join', entry);
 			return joined;
 		}
-		let disk: Promise<void> | undefined;
 		const starting = needsStorage(entry);
 		if (starting || typeof entry.storage === 'object') {
 			if (!refresh && entry.read.restore !== 'concurrent') return restore(entry);
-			disk = restoreValue(entry);
-			let wake!: () => void;
-			const promise = new Promise<void>((resolve) => (wake = resolve));
-			entry.startup = { promise, wake, pending: true, live: false, restored: false };
+			startStorage(entry, false);
 		}
 		const startup = entry.startup;
 		const first = !entry.hasBase;
@@ -3552,7 +3575,11 @@ export function createStore(
 					entry.error = error;
 					if (entry.busy?.late) rest(entry);
 					else entry.busy = undefined;
+					// A prefetch ends with its request, as storage may never open. Readers wait for it.
+					const fallback = needsStorage(entry, 'interrupted');
+					if (fallback) startStorage(entry, true);
 					finish();
+					if (fallback) restoreStarted(entry);
 				},
 			);
 		const done = refresh ? waitForRefresh(entry, work, previous, abort.signal) : work;
@@ -3675,15 +3702,6 @@ export function createStore(
 		// A prefetch must pin the replacement a load observer just installed.
 		const active = activeLoad(entry, done);
 		touch(entry);
-		if (startup) {
-			const restored = () => {
-				if (!current() || entries.get(entry.key) !== entry) return;
-				startup.restored = true;
-				finishStartup(entry, startup);
-				idle(entry);
-			};
-			void disk!.then(restored, restored);
-		}
 		return active;
 	}
 
@@ -3712,10 +3730,10 @@ export function createStore(
 			stopRestore.get(entry.storage)!();
 			const retry =
 				!entry.hasBase &&
-				(entry.startup ||
+				((entry.startup && !fallingBack(entry)) ||
 					restoringCache(entry) ||
 					(entry.paused && !hasDemand(entry) && !pinned(entry)));
-			entry.storage = retry ? 'unchecked' : 'checked';
+			entry.storage = retry ? 'unchecked' : entry.hasBase ? 'checked' : 'interrupted';
 		}
 		stopStartup(entry);
 		const abort = entry.abort;
