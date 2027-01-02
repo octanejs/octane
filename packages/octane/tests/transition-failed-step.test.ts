@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from './_helpers';
-import { createRoot, flushSync } from '../src/index.js';
+import { createRoot, flushSync, startTransition } from '../src/index.js';
 import { getTransitionFallbackTimeout, setTransitionFallbackTimeout } from 'octane/internal/client';
 import {
 	BasketPage,
 	HostedPage,
 	LeavePage,
+	NewsPage,
 	NotePage,
 	OrderPage,
 	Page,
@@ -43,7 +44,7 @@ async function mountPage(options: Options, Component = Page, props = {}) {
 		start: (update: () => void) => void;
 		parts: Record<'picture' | 'rating' | 'stock', (failed: string) => void>;
 		setBasket: (basket: string) => void;
-		setNote: (note: Promise<string>) => void;
+		setNote: (note: string | Promise<string>) => void;
 		setVisits: (visits: number) => void;
 		setDetails: (details: string | Promise<string>) => void;
 		setTitle: (title: string) => void;
@@ -82,6 +83,20 @@ async function mountPage(options: Options, Component = Page, props = {}) {
 				.trim(),
 	};
 }
+
+// As in React 19.3, where transitions are independent. In React 19.2, the error waits too.
+it.each([1, 2])('shows an error while another transition still waits: step %i', async (steps) => {
+	let load!: (note: string) => void;
+	const note = new Promise<string>((resolve) => (load = resolve));
+	const { page, caught, fail, visible } = await mountPage({ near: 'sorry:' }, NewsPage);
+	await act(async () => page.setNote('old note'));
+	await act(async () => startTransition(() => page.setNote(note)));
+	await fail(steps);
+	expect(visible()).toBe('idle. old note. sorry: no price.');
+	await act(async () => load('new note'));
+	expect(visible()).toBe('idle. new note. sorry: no price.');
+	expect(caught).toEqual(['no price']);
+});
 
 // The results are those of React 19.2.7, unless a test says otherwise.
 describe('a fallback mounted by a failed transition', () => {

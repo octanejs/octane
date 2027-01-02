@@ -160,6 +160,20 @@ export function NotePage(props) @{
 	</>
 }
 
+/** The note loads beside the product, in a @try of its own. */
+export function NewsPage(props) @{
+	const { page } = props;
+	<>
+		<Cue page={page} />
+		@try {
+			<Note page={page} />
+		} @pending {
+			<p>{'loading note. '}</p>
+		}
+		<Near page={page} />
+	</>
+}
+
 /** A visible part, and a hidden tab with a @pending around the @try. */
 export function BasketPage(props) @{
 	const { page } = props;
