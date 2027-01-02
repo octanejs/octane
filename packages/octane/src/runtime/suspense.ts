@@ -196,6 +196,7 @@ import {
 	keepInlineCaughtError,
 	rootErrorHandlersFor,
 	registeredEnqueueInlineCaughtError,
+	reportWithCommit,
 	noteRecoverableHydrationError,
 } from './roots.js';
 import { isAdoptionControl, markHydrationDiscard } from './hydration-presentation.js';
@@ -1484,6 +1485,7 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 		if (left) return;
 	}
 	if (ROOT_ERROR_HANDLERS) keepInlineCaughtError(state);
+	const report = ROOT_ERROR_HANDLERS && mode ? reportWithCommit(state.parentBlock, error) : null;
 	const before = state.block;
 	const replaced = state.branch === 0 ? before : null;
 	// This error takes the place of the one that the arm shows.
@@ -1524,12 +1526,13 @@ function catchBodyError<S extends TrySlot | ErrorSlot>(
 	}
 	// An error of kept content is reported on the reveal. If the whole root waits instead,
 	// the content is back: branch is 1.
-	return CATCH_ARM_ENABLED &&
-		KEEP_FAILED_DRIVER &&
-		state.branch === 0 &&
-		(state as TrySlot).tryBlock
-		? null
-		: arm;
+	const shown =
+		CATCH_ARM_ENABLED && KEEP_FAILED_DRIVER && state.branch === 0 && (state as TrySlot).tryBlock
+			? null
+			: arm;
+	if (report === null) return shown;
+	report(shown);
+	return null;
 }
 
 // `unwindMark`: where the slice queue stood when the body began rendering. Its
@@ -4278,8 +4281,7 @@ function mountCatchArm(state: TrySlot | ErrorSlot, error: any, reportInline: boo
 			try {
 				const outer = parent(nextError, caught.currentRenderMode ?? 'urgent');
 				// If that @catch waits, the root can drop this attempt. The next one reports the error.
-				if (owner?.generation === attempt)
-					reportCaughtError(state.parentBlock, nextError, outer, true);
+				if (owner?.generation === attempt) reportCaughtError(state.parentBlock, nextError, outer);
 			} finally {
 				// Another renderer may have taken it: no boundary cleared this.
 				FALLBACK_FAILED = false;
@@ -4405,7 +4407,7 @@ export function handleRenderError(block: Block, err: any, mode = block.currentRe
 	if (CATCH_ARM_ENABLED) {
 		const h = findTryHandler(block);
 		if (h) {
-			reportCaughtError(block, err, h(err, mode ?? 'urgent'), true);
+			reportCaughtError(block, err, h(err, mode ?? 'urgent'));
 			return;
 		}
 	}

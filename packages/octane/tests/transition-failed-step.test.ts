@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from './_helpers';
-import { createRoot, flushSync } from '../src/index.js';
+import { createRoot, flushSync, startTransition } from '../src/index.js';
 import { getTransitionFallbackTimeout, setTransitionFallbackTimeout } from 'octane/internal/client';
 import {
 	BasketPage,
@@ -9,6 +9,7 @@ import {
 	OrderPage,
 	Page,
 	PartsPage,
+	RowsPage,
 	StockPage,
 } from './_fixtures/transition-failed-step.tsrx';
 
@@ -33,6 +34,13 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	roots.splice(0).forEach((remove) => remove());
 });
+
+const nextTask = () =>
+	new Promise<void>((resolve) => {
+		const { port1, port2 } = new MessageChannel();
+		port1.onmessage = () => (port1.close(), resolve());
+		port2.postMessage(null);
+	});
 
 async function mountPage(options: Options, Component = Page, props = {}) {
 	const container = document.body.appendChild(document.createElement('div'));
@@ -339,6 +347,68 @@ describe('a fallback mounted by a failed transition', () => {
 		expect(visible()).toBe('idle. basket empty. no rating failed. sorry');
 		expect({ caught, uncaught }).toEqual({ caught: ['rating failed'], uncaught: [] });
 	});
+
+	it.each(
+		[
+			{ around: 'no @pending', Component: Page, pending: false },
+			{ around: 'its own @pending', Component: Page, pending: true },
+			{ around: 'a @pending further out', Component: NotePage, pending: false },
+		].flatMap((c) => ['transition', 'flushSync'].map((how) => ({ ...c, how }))),
+	)('reports an error once its @catch shows: $how, $around', async (c) => {
+		const wrong: string[] = [];
+		for (const end of ['shows', 'repaired', 'left'])
+			// The time of a step is up at this look at the clock.
+			for (let last = -1; last < 12; last++) {
+				const note = loading();
+				const { text, load } = loading();
+				const options = { near: text, pending: c.pending };
+				const { page, caught, uncaught, visible } = await mountPage(options, c.Component);
+				if (c.Component === NotePage) await act(async () => page.setNote(note.text));
+				let now = 0;
+				let look = 0;
+				vi.spyOn(performance, 'now').mockImplementation(() =>
+					look++ === last ? (now += 50) : now,
+				);
+				const start = c.how === 'flushSync' ? flushSync : page.start;
+				await act(async () => start(() => page.setPrice('unknown')));
+				if (end === 'repaired') await act(async () => page.setPrice('12'));
+				await act(async () => note.load('note'));
+				const early = [...caught];
+				if (end === 'left') roots.pop()!();
+				await act(async () => load('sorry:'));
+				const errors = [...caught, ...uncaught];
+				const shown = visible().includes('sorry: no price.');
+				if (shown !== (end === 'shows') || early.length || errors.length !== (shown ? 1 : 0))
+					wrong.push(`${end}, look ${last}: ${early.length} early, ${errors}, ${visible()}`);
+				vi.restoreAllMocks();
+			}
+		expect(wrong).toEqual([]);
+	});
+
+	it.each(['shows at once', 'waits'])(
+		'reports nothing if an update repairs a part whose @catch %s before its transition is done',
+		async (message) => {
+			let now = 0;
+			vi.spyOn(performance, 'now').mockImplementation(() => (now += 10));
+			const near = message === 'waits' ? loading().text : 'sorry:';
+			const wrong: string[] = [];
+			let hidden = 0;
+			for (let tasks = 0; tasks < 10; tasks++) {
+				const { page, caught, visible } = await mountPage({ near }, RowsPage);
+				startTransition(() => {
+					page.setPrice('unknown');
+					page.setBasket('full');
+				});
+				for (let task = 0; task < tasks; task++) await nextTask();
+				const shown = visible().includes('sorry: no price.');
+				if (!shown) hidden++;
+				await act(async () => flushSync(() => page.setPrice('12')));
+				if (caught.length !== (shown ? 1 : 0)) wrong.push(`task ${tasks}: ${caught}, ${shown}`);
+			}
+			expect(wrong).toEqual([]);
+			expect(hidden).toBeGreaterThan(2);
+		},
+	);
 
 	it.each(everywhere)('gives its own error to the next @catch: $name', async (c) => {
 		const { page, uncaught, fail, visible } = await mountPage({ ...c, near, far: 'sorry:' });
