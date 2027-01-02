@@ -193,6 +193,7 @@ import {
 	publishRegisteredManualFormPending,
 	settleSubmitTransition,
 	holdFormError,
+	checkReturnedForms,
 	throwFormError,
 	flushFormResets,
 } from './actions.js';
@@ -604,6 +605,7 @@ export let SUBMIT_DISPATCH_DRIVER: {
 	settle: typeof settleSubmitTransition;
 	holdError: typeof holdFormError;
 	throwError: typeof throwFormError;
+	checkReturned: typeof checkReturnedForms;
 } | null = null;
 export function installSubmitDispatchDriver(): void {
 	installTransitionFallRender();
@@ -613,6 +615,7 @@ export function installSubmitDispatchDriver(): void {
 		settle: settleSubmitTransition,
 		holdError: holdFormError,
 		throwError: throwFormError,
+		checkReturned: checkReturnedForms,
 	};
 }
 export let FORM_RESET_DRIVER: typeof flushFormResets | null = null;

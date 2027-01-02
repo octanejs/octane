@@ -28,6 +28,7 @@ import {
 	scheduleHookPublication,
 	journalRootProperty,
 	createTransitionHook,
+	readTransitionError,
 	throwTransitionError,
 } from './engine.js';
 import {
@@ -51,6 +52,7 @@ import { findTryHandler } from './suspense.js';
 import { CURRENT_SCOPE, CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { atCommit } from './commit.js';
 import { blockRare } from './block.js';
+import { DEOPT_DESC } from './deopt.js';
 import { setAttribute } from './host-props.js';
 import { __delegateEvents, ACTIVE_SUBMIT_DISPATCH } from './events.js';
 import { queueFormActionAuthoringDiagnostic, atCommitIf } from './forms.js';
@@ -313,11 +315,14 @@ function formTransition(
 	// Without an `action`, the button that has the formAction knows its component.
 	const scope: Scope | null = (form as any).$$formOwner ?? (submitter as any)?.$$formOwner;
 	if (!scope) return;
-	// A lite component renders in the Block of its parent.
-	const block = scope.block.block ? scope.block : (scope.block as any).ownerBlock;
+	const block = blockOfScope(scope);
 	if (findTryHandler(block) === null) return;
 	return ((form as any).$$formHook ??= createFormHook(form, scope, block)).start;
 }
+
+/** A lite component or branch renders in the Block of its parent. */
+const blockOfScope = (scope: Scope): Block =>
+	scope.block.block ? scope.block : (scope.block as any).ownerBlock;
 
 function createFormHook(form: HTMLFormElement, scope: Scope, block: Block): TransitionHookSlot {
 	const hook = createTransitionHook(scope, block, noop);
@@ -355,17 +360,40 @@ export function holdFormError(
 	return true;
 }
 
-/** Before the component's body runs (renderBlockInner). */
-export function throwFormError(block: Block): void {
+/**
+ * Before a component or a branch renders. Not for its whole Block: the next page may replace the
+ * part with the form, and then the error goes to the console once the form has left.
+ */
+export function throwFormError(scope: Scope): void {
+	blockOfScope(scope).rare?.forms?.forEach((hook) => {
+		// A returned form has no branch of its own. Only its next render shows whether it stays.
+		if (
+			hook.scope === scope &&
+			(!(hook.form as any)[DEOPT_DESC] || hook.stays === readTransitionError(hook))
+		)
+			throwTransitionError(hook);
+	});
+}
+
+/** After a Block has rendered without the error of a returned form: throw it if the form stays. */
+export function checkReturnedForms(block: Block): void {
 	block.rare?.forms?.forEach((hook, _, forms) => {
-		const form = hook.form!;
-		if (form.isConnected) return throwTransitionError(hook);
-		// Returned JSX has no scope to clean up when its form goes.
-		forms.delete(hook);
-		(form as any).$$formHook = undefined;
-		hook.starts++;
-		if (hook.error !== undefined) console.error(hook.error.value);
-		hook.error = undefined;
+		const failed = readTransitionError(hook);
+		if (failed === undefined) return;
+		const check = () => {
+			if (hook.error !== failed || block.disposed) return;
+			const form = hook.form!;
+			if (form.getRootNode() === block.parentNode.getRootNode()) {
+				hook.stays = failed;
+				return scheduleRender(block);
+			}
+			forms.delete(hook);
+			(form as any).$$formHook = undefined;
+			hook.starts++;
+			hook.error = undefined;
+			console.error(failed.value);
+		};
+		atCommit(queueMicrotask, check);
 	});
 }
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { act, mount, flushEffects } from './_helpers';
 import { createRoot, flushSync, startTransition } from '../src/index.js';
 import {
@@ -33,6 +33,7 @@ import {
 	LeavableForm,
 	HideableForm,
 	CaughtPlainForm,
+	PlainFormThenLoad,
 	type PlainFormApi,
 	type SaveApi,
 } from './_fixtures/actions.tsrx';
@@ -1358,6 +1359,85 @@ describe('the error of a raw <form action={fn}>', () => {
 		expect(page.logged.mock.calls).toEqual([[failure]]);
 		expect(page.reported).toEqual([]);
 		page.unmount();
+	});
+
+	it('shows in a root outside the document', async () => {
+		const page = mountForm(() => Promise.reject(new Error('offline')), 'returned');
+		page.el.remove();
+		page.submit();
+		await settle();
+		expect(page.el.textContent).toBe('offline');
+		page.unmount();
+	});
+
+	describe('while more content loads behind a @pending', () => {
+		let close = () => {};
+		afterEach(() => close());
+
+		async function failWhileLoading(place: 'arm' | 'returned' | 'beside' | 'in the component') {
+			const reply = deferred();
+			const next = deferred<string>();
+			const failure = new Error('offline');
+			const reported: unknown[] = [];
+			const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const el = document.body.appendChild(document.createElement('div'));
+			const root = createRoot(el, { onCaughtError: (error) => reported.push(error) });
+			const render = (text: Promise<string> | null) =>
+				flushSync(() =>
+					root.render(PlainFormThenLoad, { place, next: text, action: () => reply.promise }),
+				);
+			close = () => {
+				root.unmount();
+				logged.mockRestore();
+				el.remove();
+			};
+			render(null);
+			submit(el, 'form', el.querySelector('button')!);
+			await settle();
+			render(next.promise);
+			expect(shown(el)).toBe('loading');
+			reply.reject(failure);
+			await settle();
+			return { el, root, next, failure, reported, logged };
+		}
+		const shown = (el: HTMLElement) =>
+			[...el.querySelectorAll('p')]
+				.filter((p) => p.style.display !== 'none')
+				.map((p) => p.textContent)
+				.join();
+
+		it.each(['arm', 'returned'] as const)(
+			'goes to the console if the form leaves (%s)',
+			async (place) => {
+				const page = await failWhileLoading(place);
+				expect(shown(page.el)).toBe('loading');
+				await act(() => page.next.resolve('next page'));
+				expect(shown(page.el)).toBe('next page');
+				expect(page.logged.mock.calls).toEqual([[page.failure]]);
+				expect(page.reported).toEqual([]);
+			},
+		);
+
+		it.each(['arm', 'returned'] as const)(
+			'goes to the console if the root unmounts first (%s)',
+			async (place) => {
+				const page = await failWhileLoading(place);
+				page.root.unmount();
+				await settle();
+				expect(page.logged.mock.calls).toEqual([[page.failure]]);
+			},
+		);
+
+		it.each(['beside', 'in the component'] as const)(
+			'shows if the form stays (%s)',
+			async (place) => {
+				const page = await failWhileLoading(place);
+				await act(() => page.next.resolve('next page'));
+				expect(shown(page.el)).toBe('offline');
+				expect(page.reported).toEqual([page.failure]);
+				expect(page.logged).not.toHaveBeenCalled();
+			},
+		);
 	});
 
 	it('goes to the console if a newer submit of the form still runs or has worked', async () => {

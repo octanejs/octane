@@ -579,6 +579,60 @@ export function CaughtPlainForm(props: PlainFormProps) @{
 	}
 }
 
+interface NextPageProps {
+	place: 'arm' | 'returned' | 'beside' | 'in the component';
+	next: Promise<string> | null;
+	action: () => void | Promise<void>;
+}
+
+function NextPage({ text }: { text: Promise<string> }) @{
+	<p>{use(text) as string}</p>
+}
+
+function ReturnedFormOrPage({ next, action }: Omit<NextPageProps, 'place'>) {
+	return next ? (
+		<NextPage text={next} />
+	) : (
+		<form action={action}>
+			<button>{'save'}</button>
+		</form>
+	);
+}
+
+function FormWithText({ next, action }: Omit<NextPageProps, 'place'>) @{
+	const text = next ? use(next) : '';
+	<div>
+		{text as string}
+		<PlainForm action={action} />
+	</div>
+}
+
+// More loads while the action of the form runs: in place of the form, or together with it.
+export function PlainFormThenLoad({ place, next, action }: NextPageProps) @{
+	@try {
+		@if (place === 'returned') {
+			<ReturnedFormOrPage next={next} action={action} />
+		} @else if (place === 'in the component') {
+			<FormWithText next={next} action={action} />
+		} @else if (place === 'beside') {
+			<>
+				<PlainForm action={action} />
+				@if (next) {
+					<NextPage text={next} />
+				}
+			</>
+		} @else if (next) {
+			<NextPage text={next} />
+		} @else {
+			<PlainForm action={action} />
+		}
+	} @pending {
+		<p>{'loading'}</p>
+	} @catch (error) {
+		<p>{(error as Error).message as string}</p>
+	}
+}
+
 // Raw <form action={fn}> (no useActionState): auto-resets uncontrolled fields on
 // success.
 export function RawForm(props) @{

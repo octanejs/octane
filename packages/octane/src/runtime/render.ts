@@ -1022,6 +1022,7 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 		) {
 			block.outputHandler(block, out ?? null);
 		}
+		if (SUBMIT_DISPATCH_DRIVER) SUBMIT_DISPATCH_DRIVER.checkReturned(block);
 		// finishEffectRender exists to invalidate registered effect slots this
 		// render never reached; it early-returns on `effectSlots === null` (the
 		// render version it also checks is 0 exactly then — see above). effectSlots
@@ -1297,6 +1298,7 @@ export function componentSlotLite<P>(
 	)
 		beginTiming();
 	try {
+		if (SUBMIT_DISPATCH_DRIVER) SUBMIT_DISPATCH_DRIVER.throwError(scope);
 		if (
 			(signalDocumentEnabled ||
 				(ROOT_SIGNAL_OPTIONS && scope.block.idState.renderOwner?.signalOwner !== undefined)) &&
@@ -3504,6 +3506,7 @@ export function renderLiteArm(scope: Scope, body: ComponentBody, env: any[] | un
 	const previous = CURRENT_SCOPE;
 	CURRENT_SCOPE = scope;
 	try {
+		if (SUBMIT_DISPATCH_DRIVER) SUBMIT_DISPATCH_DRIVER.throwError(scope);
 		(body as (p: any, s: Scope, e: any) => unknown)(undefined, scope, env);
 	} finally {
 		CURRENT_SCOPE = previous;

@@ -6481,9 +6481,14 @@ export function createTransitionHook(
 	return hook;
 }
 
-/** The component renders: throw the error of the hook's newest Action, if it has one. */
+/** The error of the hook's newest Action, for this render. */
+export function readTransitionError(s: TransitionHookSlot): { value: unknown } | undefined {
+	return s.queue === null ? s.value : foldHookQueue(s, null);
+}
+
+/** The component renders: throw that error, if there is one. */
 export function throwTransitionError(s: TransitionHookSlot): void {
-	const failed = s.queue === null ? s.value : foldHookQueue(s, null);
+	const failed = readTransitionError(s);
 	if (failed === undefined) return;
 	const block = s.block;
 	// A dropped render hasn't shown it. Without a @catch, the root reports it.

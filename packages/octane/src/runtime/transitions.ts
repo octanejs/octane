@@ -2728,6 +2728,8 @@ export interface TransitionHookSlot extends QueuedCell {
 	profileSlot?: HookSlot;
 	/** The form whose Actions it starts (createFormHook). */
 	form?: HTMLFormElement;
+	/** The error of a returned form that is still there after a render: the next one throws it. */
+	stays?: { value: unknown };
 	start: (fn: () => void | Promise<unknown>) => void;
 	publish: (pending: boolean) => void;
 }
