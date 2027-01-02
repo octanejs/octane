@@ -611,6 +611,7 @@ export ${component('App({ title })', page, returned)}`;
 	it.each([
 		['div in it', '<a key={t} id="row"><div><title>{t}</title></div></a>', 'div > title'],
 		['meta in it', '<a key={t} id="row"><meta name="m" content={t} /></a>', 'meta'],
+		['font with a color in it', '<a key={t} id="row"><font color="red">{t}</font></a>', 'font'],
 		['div in a fragment in it', '<a key={t} id="row"><g /><><div>{t}</div></></a>', 'g + div'],
 		['div in a <desc>', '<g key={t} id="row"><desc><div>{t}</div></desc></g>', 'desc > div'],
 		['div in HTML', '<g key={t} id="row"><foreignObject><div>{t}</div></foreignObject></g>', 'div'],
