@@ -2084,6 +2084,64 @@ describe('octane/data views', () => {
 		expect(shown()).toEqual(['Last', 'Book 01']);
 	});
 
+	it('drops a record that I added and somebody deleted, beside a detail page that failed to load', async () => {
+		const server = libraryServer(2);
+		const store = createDataStore({ transport: server.transport });
+		const list = store.read({ ...library, fresh: Infinity });
+		const detail = store.read(bookById, { id: 'b1' });
+		await Promise.all([ready(list), ready(detail)]);
+		const deletes = (id: string) => {
+			server.books.delete(id);
+			receive(store, [{ remove: Book, id }]);
+		};
+		deletes('b1');
+		await vi.waitFor(() => expect(detail.getSnapshot().error).toBeDefined());
+		await store.write(add, { title: 'New' });
+		expect(titles(list)).toEqual(['Book 00', 'New']);
+		deletes('srv-1');
+		expect(titles(list)).toEqual(['Book 00']);
+	});
+
+	it('keeps a record whose deletion I undid when the event for the deletion arrives late', async () => {
+		const restore = write({
+			name: 'books.restore',
+			input: schema<BookRow>(isBook),
+			output: schema<string>((value) => typeof value === 'string'),
+			creates: Book,
+			draft: (input) => input,
+			serverId: (id) => id,
+		});
+		const server = libraryServer(2);
+		const book = { ...server.books.get('b0')! };
+		const held: Array<() => void> = [];
+		let holding = false;
+		const store = createDataStore({
+			transport: async (request, signal) => {
+				if (request.kind === 'write' && request.name === restore.name) {
+					server.books.set(book.id, book);
+					return { ok: true, value: book.id };
+				}
+				const reply = await server.transport(request, signal);
+				if (holding && request.kind === 'read') await new Promise<void>((done) => held.push(done));
+				return reply;
+			},
+		});
+		const list = store.read({ ...library, fresh: Infinity });
+		await ready(list);
+		await store.write(remove, { id: 'b0' });
+		expect(titles(list)).toEqual(['Book 01']);
+		holding = true;
+		await store.write(restore, book);
+		await vi.waitFor(() => expect(held).toHaveLength(1));
+		receive(store, [{ remove: Book, id: 'b0' }]);
+		await quiet();
+		expect(titles(list)).toEqual(['Book 00', 'Book 01']);
+		holding = false;
+		held.splice(0).forEach((done) => done());
+		await quiet();
+		expect(titles(list)).toEqual(['Book 00', 'Book 01']);
+	});
+
 	it('keeps a deleted record out when a write to it is settled late', async () => {
 		const { server, store, book, later, before, write, feed } = await written();
 		await write;

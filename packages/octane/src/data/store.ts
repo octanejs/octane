@@ -1145,9 +1145,10 @@ export function createStore(
 	let expiredTables: Set<string> | undefined;
 	/**
 	 * Records removed lately, by `name\nid`. Their shared records are gone, so this is what
-	 * keeps a view from showing one again from a value read before its removal.
+	 * keeps a view from showing one again from a value read before its removal. `mine` if a write
+	 * ever removed it: the feed may still report that.
 	 */
-	const removed = new Map<string, Change & { receivedAt: number }>();
+	const removed = new Map<string, Change & { receivedAt: number; mine: boolean }>();
 	/** What a load brought or left out before anybody reported it: the copy held until then, and when. */
 	const unreported = new Map<string, { value: unknown; seq: number }>();
 	/** Feed removals outside views must not evict removals a live view still needs. */
@@ -1454,9 +1455,15 @@ export function createStore(
 			return false;
 		if (!entry.span) return true;
 		// A view reads the shared record, which may postdate the view's own load.
-		const record = records.get(operation.write.effect!.entity.name)?.get(operation.entityId);
-		if (!record) return operation.write.effect!.kind !== 'remove';
-		return record.seq < operation.settledSeq;
+		const { kind, entity } = operation.write.effect!;
+		const record = records.get(entity.name)?.get(operation.entityId);
+		if (record) return record.seq < operation.settledSeq;
+		// Somebody else may have deleted the record since. A report of my own deletion can also come
+		// after the write that undid it.
+		const key = recordKey(entity, operation.entityId);
+		return (
+			kind !== 'remove' && (removedAt(key) <= operation.settledSeq || !!removed.get(key)?.mine)
+		);
 	}
 
 	/** Validation and joining a request can invert the local order of two owner values. */
@@ -1944,15 +1951,17 @@ export function createStore(
 		entity: Entity<any>,
 		id: string,
 		reload: Set<Entry>,
-		receivedAt = sequence,
+		receivedAt?: number,
 	): void {
 		const key = recordKey(entity, id);
+		const mine = receivedAt === undefined || !!removed.get(key)?.mine;
 		// Set anew, so one removed again is the last to be forgotten.
 		removed.delete(key);
 		removed.set(key, {
 			seq: sequence,
 			...publicationTime(),
-			receivedAt: Math.min(receivedAt, sequence),
+			receivedAt: Math.min(receivedAt ?? sequence, sequence),
+			mine,
 		});
 		if (removed.size > REMOVALS) {
 			removed.delete(removed.keys().next().value!);
