@@ -523,7 +523,7 @@ export interface TransitionActionBatch {
 	finishListeners: Set<() => void> | null;
 	/** Waits that keep it, and those entangled into it, from rendering (setWaitPhase). */
 	suspended: number;
-	/** Queued updates as (cell, block) pairs, without the cell if a reducer computes it (changesState). */
+	/** Queued updates as (cell, block) pairs, without the cell for a reducer or a root request (changesState). */
 	updates?: (QueuedCell | Block | null)[];
 	/** Profile builds only: queued updates as (cell, block, cause, slot) quadruples. */
 	profile?: unknown[];

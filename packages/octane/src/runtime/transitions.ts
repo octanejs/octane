@@ -504,7 +504,7 @@ export function transitionActionBatchForUpdate(block?: Block): TransitionActionB
  */
 export function transitionBatchReady(batch: TransitionActionBatch): boolean {
 	batch = rootTransitionBatch(batch);
-	return batch.flushed && batch.waiting === 0 && batch.suspended === 0;
+	return batch.suspended === 0 && !awaitsAction(batch);
 }
 
 /** Record a Block whose render must process this batch's queued work. */
@@ -640,25 +640,31 @@ export function publishTransitionHookBatch(batch: TransitionActionBatch): void {
 	}
 }
 
-/**
- * Whether others keep `root` from ending: a wait of its entangled group, or an open Action, unless
- * that set every state back to the value on screen. Then the transition is over, as in React.
- */
+/** Whether a wait, or an open Action, keeps `root` and its entangled group from ending. */
 export function waitsForGroup(root: TransitionActionBatch): boolean {
-	return (
-		root.suspended !== 0 || (root.waiting !== 0 && (root.blocks.length === 0 || changesState(root)))
-	);
+	return root.suspended !== 0 || awaitsAction(root);
 }
 
-function changesState({ updates, signals, storeWrite, members }: TransitionActionBatch): boolean {
-	if (signals || storeWrite !== undefined) return true;
-	for (let i = 0; updates !== undefined && i < updates.length; i += 2) {
-		const cell = updates[i] as QueuedCell | null;
-		if (
-			!(updates[i + 1] as Block).disposed &&
-			(cell === null || !Object.is(latestHookValue(cell, null), cell.value))
-		)
-			return true;
+/**
+ * Whether `root` waits for the end of a callback or an Action in its group. As in React, one that
+ * has set each of its states back to the value on screen keeps nothing waiting.
+ */
+function awaitsAction(root: TransitionActionBatch): boolean {
+	return (!root.flushed || root.waiting !== 0) && changesState(root);
+}
+
+function changesState(batch: TransitionActionBatch): boolean {
+	const { updates, signals, storeWrite, members } = batch;
+	if (!batch.flushed) {
+		if (updates === undefined || signals || storeWrite !== undefined) return true;
+		for (let i = 0; i < updates.length; i += 2) {
+			const cell = updates[i] as QueuedCell | null;
+			if (
+				!(updates[i + 1] as Block).disposed &&
+				(cell === null || !Object.is(latestHookValue(cell, null), cell.value))
+			)
+				return true;
+		}
 	}
 	return members?.some(changesState) === true;
 }
