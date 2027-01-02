@@ -6403,13 +6403,14 @@ function scheduleDeferredSwap<T>(s: DeferredSlot<T>): void {
 		// A hold of this transition renders the swap again when it retries.
 		const batch = ACTIVE_TRANSITION_ACTION_BATCH!;
 		// A newer value joins the older one's transition, as a second update of one state does.
-		noteTransitionBlock(entangleTransitionBatches(s.swap ?? batch, batch), s.block);
+		const group = entangleTransitionBatches(s.swap ?? batch, batch);
+		noteTransitionBlock(group, s.block);
 		s.swap = batch;
 		s.swapValue = s.next;
-		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__) {
+		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 			__profileSchedule(s.block, 'deferred-value', s.profileSlot);
-			scheduleRender(s.block);
-		} else scheduleRender(s.block);
+		// A transition that waits renders it in its next turn.
+		if (group.suspended === 0) scheduleRender(s.block);
 	} finally {
 		DEFERRED_SPAWN = false;
 	}
