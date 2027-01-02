@@ -1587,8 +1587,6 @@ export function commitRootRenders(): void {
 				// A hold reached outside a drained origin (dropTransitionRender).
 				if (transaction.holders !== null && TRANSITION_ROOT_DRIVER)
 					TRANSITION_ROOT_DRIVER.drop(transaction);
-				if (ROOT_ERROR_HANDLERS !== null && transaction.reports !== null && !transaction.aborted)
-					for (const report of transaction.reports) report();
 				if (transaction.aborted || owner.disposed) {
 					if (owner.transaction === transaction) owner.transaction = null;
 					continue;
@@ -1624,6 +1622,14 @@ export function commitRootRenders(): void {
 					!HYDRATION_SUSPENSE.acceptHostEvents(transaction)
 				)
 					continue;
+				if (ROOT_ERROR_HANDLERS !== null && transaction.reports !== null) {
+					for (const report of transaction.reports) report();
+					// A handler can unmount the root, which drops this render.
+					if (transaction.aborted || owner.disposed) {
+						if (owner.transaction === transaction) owner.transaction = null;
+						continue;
+					}
+				}
 				if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 					__profileRootCommitted(transaction);
 				if (owner.transaction === transaction) owner.transaction = null;

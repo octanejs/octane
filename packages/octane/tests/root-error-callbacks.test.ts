@@ -37,6 +37,7 @@ import {
 	CleanupThrower,
 	CleanupHost,
 	CaughtCleanupHost,
+	CleanedUpCaughtHost,
 	RefCleanupHost,
 	ParentDrivenCaughtHost,
 	LiteralCaughtParentError,
@@ -247,6 +248,17 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 		} finally {
 			root.unmount();
 		}
+	});
+
+	it('runs the cleanup of the failed part if onCaughtError unmounts the root', async () => {
+		const cleanup = vi.fn();
+		const onCaughtError = vi.fn(() => root.unmount());
+		const root = createRoot(container, { onCaughtError });
+		await act(() => root.render(CleanedUpCaughtHost, { cleanup }));
+		await act(() => triggerRenderThrow());
+		expect(onCaughtError).toHaveBeenCalledTimes(1);
+		expect(cleanup).toHaveBeenCalledTimes(1);
+		expect(container.textContent).toBe('');
 	});
 
 	it('does not report a caught initial render unmounted before its first commit', async () => {
