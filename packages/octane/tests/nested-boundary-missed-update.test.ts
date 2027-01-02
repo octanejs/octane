@@ -174,23 +174,19 @@ describe.each(['dev', 'prod'])('a loading area inside one that an update hides (
 		});
 	}
 
-	// Not for the store: a component that never appeared does not hear of its second change.
-	it.each(Object.keys(PAGES).filter((name) => name !== 'a store'))(
-		'shows the last of three products: %s',
-		async (name) => {
-			for (const between of [[], ['product 2'], ['product 2', 'reviews 1']]) {
-				const { to, answer } = await open(PAGES[name]);
-				await answer('product 1');
-				await to(2);
-				for (const key of between) await answer(key);
-				await to(3);
-				expect(await answer('product 3')).toBe('product 3. loading reviews.');
-				expect(await answer('reviews 1', 'reviews 2')).toBe('product 3. loading reviews.');
-				expect(await answer('reviews 3')).toBe('product 3. reviews 3.');
-				close();
-			}
-		},
-	);
+	it.each(Object.keys(PAGES))('shows the last of three products: %s', async (name) => {
+		for (const between of [[], ['product 2'], ['product 2', 'reviews 1']]) {
+			const { to, answer } = await open(PAGES[name]);
+			await answer('product 1');
+			await to(2);
+			for (const key of between) await answer(key);
+			await to(3);
+			expect(await answer('product 3')).toBe('product 3. loading reviews.');
+			expect(await answer('reviews 1', 'reviews 2')).toBe('product 3. loading reviews.');
+			expect(await answer('reviews 3')).toBe('product 3. reviews 3.');
+			close();
+		}
+	});
 
 	// The store changes silently, because the component never appeared. `+` is an update of its own.
 	it.each([
@@ -312,6 +308,118 @@ ${ABOVE('<Reviews id={id} />')}`,
 		expect(await answer('reviews 2')).toBe('reviews 2.');
 		expect(api.requests.length).toBeLessThan(7);
 	});
+
+	// The component never appeared, so nothing tells it about the changes.
+	it.each([
+		['a store', 'function Around({ children }) { return children; }', 'ShowStore', STORE],
+		[
+			'a store that a provider passes on',
+			'function Around({ children }) { const id = useSyncExternalStore(subscribe, () => stored); return <Id value={id}>{children}</Id>; }',
+			'ShowContext',
+			STORE,
+		],
+		[
+			'a context provider',
+			'function Around({ children }) { return <Provider>{children}</Provider>; }',
+			'ShowContext',
+			'',
+		],
+	])('shows the last product after quick clicks: %s', async (_name, around, reader, setup) => {
+		const app = STATIC(
+			`<Around>${REVIEWS(`<${reader} name="reviews" />`)}<Show name="product" id={1} /></Around>`,
+			`${setup}${around}\n`,
+		);
+		for (const last of [2, 3, 4]) {
+			for (const between of ['no answer', 'the oldest', 'the newest']) {
+				const { to, answer, api, page } = await open(app);
+				const answered = new Set(['product 1']);
+				const next = (newest: boolean) => {
+					const waiting = api.requests.filter((key) => !answered.has(key));
+					const key = newest ? waiting.at(-1) : waiting[0];
+					if (key !== undefined) answered.add(key);
+					return key;
+				};
+				for (let id = 2; id <= last; id++) {
+					await to(id);
+					const key = between === 'no answer' ? undefined : next(between === 'the newest');
+					if (key !== undefined) await answer(key);
+				}
+				await answer('product 1');
+				for (let key = next(false); key !== undefined; key = next(false)) await answer(key);
+				expect(page(), `${last - 1} clicks, ${between}`).toBe(`reviews ${last}. product 1.`);
+				close();
+			}
+		}
+	});
+
+	// No cache, and something changes faster than the answers arrive.
+	it.each([
+		[
+			'another provider of the same context',
+			'<><Clock><i>0</i></Clock>',
+			'<Id value={{ id }}><Reader /></Id>',
+			'</>',
+		],
+		['the provider around the inner area', '<Clock>', REVIEWS('<Reader />'), '</Clock>'],
+	])('loads while a clock ticks: %s', async (_name, before, inner, after) => {
+		const { api, answer, page } = await open(
+			`let time = 0;
+api.tick = () => { time++; for (const listener of [...listeners]) listener(); };
+function Clock({ children }) { const at = useSyncExternalStore(subscribe, () => time); return <Id value={{ id: 1, at }}>{children}</Id>; }
+const Reader = memo(function Reader() { const { id } = use(Id); return <b>{use(request('reviews ' + id))}</b>; });
+export function App() { const [id, setId] = useState(1); api.setId = setId; return <main>${before}<Suspense fallback={<i>loading</i>}>${inner}</Suspense>${after}</main>; }`,
+		);
+		let rounds = 0;
+		while (!page().includes('reviews 1') && rounds < 20) {
+			rounds++;
+			await act(async () => (api as any).tick());
+			await answer('reviews 1');
+		}
+		expect(page()).toContain('reviews 1');
+		expect(rounds).toBeLessThan(6);
+	});
+
+	// More clicks than it follows while it waits: it shows what it has for a second.
+	it.each(['nothing else happens', 'another click comes', 'the page goes away'])(
+		'shows the last product when the clicks end: %s',
+		async (name) => {
+			const { to, answer, api, page } = await open(
+				STATIC(`${REVIEWS('<ShowStore name="reviews" />')}<Show name="product" id={1} />`, STORE),
+			);
+			await answer('product 1');
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			const timers = vi.spyOn(globalThis, 'setTimeout');
+			const pause = () => timers.mock.calls.findIndex((call) => call[1] === 1000);
+			try {
+				for (let id = 2; id <= 5; id++) {
+					expect(pause()).toBe(-1);
+					await to(id);
+					await answer(`reviews ${id - 1}`);
+				}
+				expect(page()).toBe('reviews 4. product 1.');
+				await act(async () => vi.advanceTimersByTime(900));
+				expect(page()).toBe('reviews 4. product 1.');
+				expect(vi.getTimerCount()).toBe(1);
+				if (name === 'the page goes away') {
+					const cancel = vi.spyOn(globalThis, 'clearTimeout');
+					close();
+					expect(cancel).toHaveBeenCalledWith(timers.mock.results[pause()].value);
+					return;
+				}
+				if (name === 'another click comes') await to(6);
+				else await act(async () => vi.advanceTimersByTime(200));
+				expect(page()).toBe('loading reviews. product 1.');
+				expect(vi.getTimerCount()).toBe(0);
+				const last = name === 'another click comes' ? 6 : 5;
+				await answer(`reviews ${last}`);
+				expect(page()).toBe(`reviews ${last}. product 1.`);
+				expect(vi.getTimerCount()).toBe(0);
+				expect(api.requests.filter((key) => key === `reviews ${last}`)).toHaveLength(1);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
 
 	it('keeps the request of an area that the update does not concern', async () => {
 		const { to, answer, api } = await open(

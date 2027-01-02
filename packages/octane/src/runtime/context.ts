@@ -156,8 +156,6 @@ export interface Context<T> {
 	$$version: number;
 	/** Local-provider provenance; -1 after any external version write. */
 	$$providerVersion?: number;
-	/** The newest render (see `__warmEpisode`) in which a Provider changed the value. */
-	$$changedIn?: number;
 }
 
 /**

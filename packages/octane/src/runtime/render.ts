@@ -55,7 +55,7 @@ import {
 	handleResumeError,
 } from './suspense.js';
 import { hydrating } from '../hydration-flag.js';
-import { clearHostTimeout } from '../host-task.js';
+import { clearHostTimeout, setHostTimeout } from '../host-task.js';
 import { INITIAL_ADOPTION_INPUT_CHANGED } from '../hydration-input-control.js';
 import { renderSlice, type RenderSlice } from '../render-slice.js';
 import { EPOCH_CELL } from '../context-epoch.js';
@@ -918,6 +918,14 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 			if (EFFECT_EVENT_UPDATES_USED && rare.eventRender !== 0) rare.eventRender++;
 			if (ROOT_SUSPENSE) {
 				rare.thenableIdx = 0;
+				// Negative: nothing has changed since this render began (inputChanged).
+				if (rare.inputChanges !== 0) {
+					if (rare.calmTimer !== undefined) clearHostTimeout(rare.calmTimer);
+					rare.inputChanges =
+						rare.inputChanges < 0 && (block as any).__thenableDone === true
+							? 0
+							: -Math.abs(rare.inputChanges);
+				}
 				const tState = rare.thenables;
 				if (
 					tState !== undefined &&
@@ -944,7 +952,7 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 				!depsVerified &&
 				CONTEXT_DEPENDENCIES.directChanged(block, episode)
 			)
-				endReplay(block);
+				inputChanged(block);
 			// Native refreshes retain Hydrate props. Save context invalidation before
 			// replacing its reads so memo-wrapped boundaries cannot preserve stale HTML.
 			const state = block.slots[0] as HydrateSlot | undefined;
@@ -1782,21 +1790,48 @@ function endReplay(block: Block): void {
 }
 
 /**
+ * A store or a context gave `block` another value, and no update from above told it.
+ * In a replay it asks for new data then. After three answers in a row that came too
+ * late, something may change all the time, such as a clock: it shows what it has.
+ */
+function inputChanged(block: Block): void {
+	if (RESUME_REPLAY) {
+		const rare = blockRare(block);
+		rare.inputChanges = Math.abs(rare.inputChanges) + 1;
+		if (rare.inputChanges > 3) {
+			atCommit(renderWhenCalm, block);
+			return;
+		}
+	}
+	endReplay(block);
+}
+
+// A clock that ticks every second still renders the component first.
+const CALM_MS = 1000;
+
+/**
+ * `block` shows old data for its new inputs. The next change renders it again. If none
+ * comes for a second, nothing else would.
+ */
+function renderWhenCalm(block: Block): void {
+	const rare = block.rare!;
+	const clear = () => clearHostTimeout(rare.calmTimer);
+	if (rare.calmTimer === undefined) (block.cleanups ??= []).push(clear);
+	else clear();
+	rare.calmTimer = setHostTimeout(() => scheduleRender(block), CALM_MS);
+}
+
+/**
  * An external store gave `block` another value. A component that never appeared has no
- * subscription, so no update told it. In a replay this counts once until an update
- * gives `block` another number: some stores change all the time.
+ * subscription, so no update told it.
  */
 export function storeChanged(block: Block): void {
-	const episode: number = (block as any).__warmEpisode;
-	const replay = RESUME_REPLAY;
 	if (
-		replay
-			? episode === block.rare?.storeEpisode
-			: UNCHANGED_TRY === null || episode > (block.parentBlock as any)?.__warmEpisode
+		RESUME_REPLAY ||
+		(UNCHANGED_TRY !== null &&
+			!((block as any).__warmEpisode > (block.parentBlock as any)?.__warmEpisode))
 	)
-		return;
-	endReplay(block);
-	if (replay) blockRare(block).storeEpisode = (block as any).__warmEpisode;
+		inputChanged(block);
 }
 
 /**
