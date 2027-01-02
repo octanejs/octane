@@ -44,7 +44,6 @@ import type {
 	RootRenderTransaction,
 	StoreInst,
 	RefAttach,
-	UncommittedRefAttaches,
 	TryHandler,
 } from './types.js';
 import {
@@ -118,20 +117,15 @@ export function inNestedUpdateCallback(): boolean {
 // ---------------------------------------------------------------------------
 
 /**
- * Drop commit-phase attaches owned by a primary that has just become hidden and
- * index their exact ref/target pairs. The hide walk uses this cold-path index to
- * distinguish a ref that committed earlier from one that only reached the queue.
+ * Drop the queued attaches of content that just became hidden, and mark them as
+ * unattached: the walk that hides it only detaches refs that were attached before.
  */
-export function discardSubtreeRefAttaches(
-	root: Block,
-	uncommitted: UncommittedRefAttaches = new Map(),
-): UncommittedRefAttaches {
+export function discardSubtreeRefAttaches(root: Block): void {
 	if (REF_ATTACH_DRIVER) {
-		discardSubtreeRefAttachesFrom(refAttachQueue, root, uncommitted);
-		if (WIP_CAPTURE !== null) discardSubtreeRefAttachesFrom(WIP_CAPTURE.refs, root, uncommitted);
-		if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.discardRefs(root, uncommitted);
+		discardSubtreeRefAttachesFrom(refAttachQueue, root);
+		if (WIP_CAPTURE !== null) discardSubtreeRefAttachesFrom(WIP_CAPTURE.refs, root);
+		if (DEFERRED_LAYOUT_DRIVER) DEFERRED_LAYOUT_DRIVER.discardRefs(root);
 	}
-	return uncommitted;
 }
 
 export interface DeferredLayoutDriver {
@@ -142,7 +136,7 @@ export interface DeferredLayoutDriver {
 		caughtReports: InlineCaughtErrorReport[] | null,
 	): boolean;
 	schedulePending(block: Block): void;
-	discardRefs(root: Block, uncommitted: UncommittedRefAttaches): void;
+	discardRefs(root: Block): void;
 	holdPassivesBeforeRender(): boolean;
 	holdsPendingQueue(): boolean;
 	recordRootTransaction(transaction: RootRenderTransaction): void;

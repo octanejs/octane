@@ -44,9 +44,10 @@ import {
 	enableForSlots,
 	MAP_SLOTS_USED,
 } from '../capability-flags.js';
-import { CONTEXT_DEPENDENCIES, isHostContextRequest } from './context.js';
+import { CONTEXT_DEPENDENCIES, invalidateCompilerMemo, isHostContextRequest } from './context.js';
 import { CURSOR, isRendererHydrationStyle, auditHydrationProbe } from './hydration.js';
 import {
+	RENDER_INVALID,
 	createBlock,
 	RETURNED_OUTPUT_SCOPE,
 	setReturnedOutputOwner,
@@ -57,6 +58,7 @@ import {
 import {
 	discardSignalRetryItem,
 	CURRENT_BLOCK,
+	CURRENT_SCOPE,
 	setCurrentBlock,
 	ROOT_RENDER_TRANSACTION,
 	preserveRootCreatedDom,
@@ -66,7 +68,7 @@ import {
 import { isAdoptionControl } from './hydration-presentation.js';
 import { isHostElementOfType } from './host-props.js';
 import { isElementDescriptor, isHostDescriptor, isTextItem } from './elements.js';
-import { refreshBlockForContext } from './component-slots.js';
+import { refreshBlockForContext, singleRootStart } from './component-slots.js';
 import { mapSlot } from './child-slots.js';
 import {
 	frontierSentinel,
@@ -479,28 +481,23 @@ function forBlockImpl<T>(
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 				__profileCount(ProfileCounter.FOR_EMPTY_MOUNT);
 			state.emptyBlock = b;
-			renderBlock(b);
+			// Its root slots insert where its content lands; its bound is the list's.
+			const land = (): void => {
+				if (b.disposed) return;
+				if (sentinel!.parentNode === frag) releaseFrontierSentinel(b, frag!, sentinel!, state.end);
+				b.startMarker = state.start;
+				b.endMarker = state.end;
+			};
+			try {
+				renderBlock(b);
+			} catch (error) {
+				// A branch that waits for data stays mounted: the list removes it by its bound.
+				if (sentinel !== null) land();
+				throw error;
+			}
 			if (sentinel !== null) {
-				if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
-					const emptyFrag = frag!;
-					const emptySentinel = sentinel;
-					TRANSITION_ROOT_DRIVER.defer(
-						() => {
-							if (b.disposed) return;
-							if (emptySentinel.parentNode === emptyFrag)
-								releaseFrontierSentinel(b, emptyFrag, emptySentinel, state.end);
-							b.startMarker = state.start;
-							b.endMarker = state.end;
-						},
-						undefined,
-						b,
-					);
-				} else {
-					// Its root slots insert where its content lands; its bound is the list's.
-					releaseFrontierSentinel(b, frag!, sentinel, state.end);
-					b.startMarker = state.start;
-					b.endMarker = state.end;
-				}
+				if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) TRANSITION_ROOT_DRIVER.defer(land, land, b);
+				else land();
 			}
 		}
 		// Advance the cursor past the whole @for so the next sibling's clone()
@@ -1110,7 +1107,9 @@ function updateSurvivor<T>(
 		(FOR_BLOCK_USED || MAP_SLOTS_USED) &&
 		pure &&
 		block.props === newItem &&
-		(indexIndependent || block.itemIndex === newIdx)
+		(indexIndependent || block.itemIndex === newIdx) &&
+		// A render that ended early left the row this item, but not its output.
+		block.renderStatus !== RENDER_INVALID
 	) {
 		block.itemIndex = newIdx;
 		block.body = itemBody as ComponentBody;
@@ -1224,9 +1223,15 @@ function finishRows(outer: number, from: number, mark: number, fill: ForSlot | n
 function carryRows(mark: number, held: SuspenseException[], fill: ForSlot | null): void {
 	let outer = -1;
 	let from = -1;
+	// The body around the list has returned and may have cached that the list is
+	// up to date for these items. A list whose rows end early isn't.
+	const scope = CURRENT_SCOPE!;
 	const close = (error: unknown): unknown => {
 		const thrown = closeRows(outer, from, error);
-		if (fill !== null && thrown !== null) discardFill(fill, fill.tail, thrown, false, null);
+		if (thrown !== null) {
+			if (fill !== null) discardFill(fill, fill.tail, thrown, false, null);
+			invalidateCompilerMemo(scope);
+		}
 		return thrown;
 	};
 	wrapSliceBoundary(
@@ -1247,15 +1252,14 @@ function carryRows(mark: number, held: SuspenseException[], fill: ForSlot | null
 		(error) => {
 			throw close(error);
 		},
-		fill === null
-			? null
-			: () => {
-					// A fill with no suspended row is a whole prefix, which a hidden
-					// Activity may keep. An upgrade that did not finish is not.
-					if (held.length !== 0) discardFill(fill, fill.tail, held[0], false, null);
-					else if (HOST_BODY && fill.adopt !== null)
-						discardFill(fill, fill.tail, null, false, null);
-				},
+		() => {
+			invalidateCompilerMemo(scope);
+			if (fill === null) return;
+			// A fill with no suspended row is a whole prefix, which a hidden
+			// Activity may keep. An upgrade that did not finish is not.
+			if (held.length !== 0) discardFill(fill, fill.tail, held[0], false, null);
+			else if (HOST_BODY && fill.adopt !== null) discardFill(fill, fill.tail, null, false, null);
+		},
 		deferRowSuspension,
 	);
 }
@@ -1595,8 +1599,8 @@ export function mountItemsLinear<T>(
 				if (ROOT_SUSPENSE && deferRowSuspension(error)) continue;
 				throw error;
 			}
-			if (HOST_BODY && adoptNode !== null && block.startMarker !== adoptNode)
-				(wraps ??= []).push(block, adoptNode);
+			if (HOST_BODY && adoptNode !== null)
+				(wraps ??= []).push(block, block.startMarker !== adoptNode ? adoptNode : null);
 			oldItems.set(key, block);
 			block.prevSibling = prev;
 			block.nextSibling = null;
@@ -2096,7 +2100,8 @@ export function reconcileKeyed<T>(
 				!rowPure ||
 				block.props !== newItem ||
 				block.body !== itemBody ||
-				block.itemIndex !== prefixLen
+				block.itemIndex !== prefixLen ||
+				block.renderStatus === RENDER_INVALID
 			) {
 				if (TRANSITION_JOURNAL && journalShape && block.itemIndex !== prefixLen) {
 					record = journalForSlot(state, true);
@@ -2180,7 +2185,8 @@ export function reconcileKeyed<T>(
 				!rowPure ||
 				block.props !== newItem ||
 				block.body !== itemBody ||
-				block.itemIndex !== newEnd
+				block.itemIndex !== newEnd ||
+				block.renderStatus === RENDER_INVALID
 			) {
 				if (TRANSITION_JOURNAL && journalShape && block.itemIndex !== newEnd) {
 					record = journalForSlot(state, true);
@@ -2188,7 +2194,13 @@ export function reconcileKeyed<T>(
 				}
 				// Mirror updateSurvivor's pure branch when its body is also unchanged.
 				// Keep profiling and index bookkeeping aligned with that branch.
-				if (rowPure && indexIndependent && block.props === newItem && block.body === itemBody) {
+				if (
+					rowPure &&
+					indexIndependent &&
+					block.props === newItem &&
+					block.body === itemBody &&
+					block.renderStatus !== RENDER_INVALID
+				) {
 					if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 						__profileCount(ProfileCounter.LIST_UPDATE);
 					block.itemIndex = newEnd;
@@ -2595,7 +2607,8 @@ export function reconcileKeyed<T>(
 						!rowPure ||
 						cur!.props !== newItem ||
 						cur!.body !== itemBody ||
-						cur!.itemIndex !== newIdx
+						cur!.itemIndex !== newIdx ||
+						cur!.renderStatus === RENDER_INVALID
 					) {
 						if (TRANSITION_JOURNAL && journalShape && cur!.itemIndex !== newIdx) {
 							record = journalForSlot(state, true);
@@ -3361,6 +3374,8 @@ function mountItem<T>(
 		block.forSlot = forSlot;
 		block.key = key;
 		block.itemIndex = index;
+		const sliced = !detached && TRANSITION_ROOT_DRIVER && SLICE_ACTIVE;
+		const before = sliced ? lastBefore(parentNode, anchor) : null;
 		try {
 			renderBlock(block);
 		} catch (error) {
@@ -3379,9 +3394,10 @@ function mountItem<T>(
 		// `__block.parentNode.insertBefore(_root, __block.endMarker)`. Grab it
 		// and promote it to start === end. From now on `block.endMarker` is the
 		// actual element (so subsequent body re-renders insert nothing — the
-		// update path mutates the cached _b._el$N refs directly).
+		// update path mutates the cached _b._el$N refs directly). A branch that a
+		// later slice still has to fill leaves a pair of comments instead.
 		const root = (anchor === null ? parentNode.lastChild : anchor.previousSibling)!;
-		block.startMarker = root;
+		block.startMarker = sliced ? singleRootStart(before, root) : root;
 		block.endMarker = root;
 		return block;
 	}

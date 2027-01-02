@@ -772,7 +772,8 @@ export function queueRootUnmount(scope: Scope, exclusive: boolean, out?: any[]):
 	const end = block.endMarker;
 	let first: Node | null = null;
 	let last: Node | null = null;
-	if (start !== null && end !== null && start.parentNode !== null) {
+	// A new row's element can still be detached: its list's commit inserts it first.
+	if (start !== null && end !== null && (start.parentNode !== null || out !== undefined)) {
 		if (!exclusive) {
 			first = start;
 			last = end;

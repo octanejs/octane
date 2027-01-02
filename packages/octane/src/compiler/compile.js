@@ -19139,6 +19139,7 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 	// callable and ssrChild renders whatever descriptor it returns.
 	const sourceChildren = node.children || [];
 	const renderPropChild = soleRenderPropChild(sourceChildren);
+	let readChildren = null;
 	if (renderPropChild) {
 		propNodes.push(
 			inheritOriginLoc(
@@ -19192,16 +19193,28 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 						node,
 					);
 				}
-				propNodes.push(
-					inheritOriginLoc(
-						b.prop(
-							'init',
-							b.literal('children', '"children"'),
-							tsrxExprNode(resolveStyleExpr(childrenExpr, cssHash), ctx, name, inlinedSubs),
-						),
-						node,
-					),
+				childrenExpr = tsrxExprNode(
+					resolveStyleExpr(childrenExpr, cssHash),
+					ctx,
+					name,
+					inlinedSubs,
 				);
+				// The browser reads these children once the component has entered its scope.
+				if (
+					inReturnedFragment &&
+					!returnedTemplateComponent &&
+					!ctx.nativeReads &&
+					templateChildren.some(isReadInRenderScope)
+				) {
+					readChildren = inheritOriginLoc(deferredRead(ctx, childrenExpr), node);
+				} else {
+					propNodes.push(
+						inheritOriginLoc(
+							b.prop('init', b.literal('children', '"children"'), childrenExpr),
+							node,
+						),
+					);
+				}
 			}
 		} else {
 			// TEMPLATE position (a `@{}` body): children → a server `children` render-fn
@@ -19261,13 +19274,17 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 		// The direct mode-only Activity was lowered to ActivityStatement. Richer
 		// Activity configs and generic explicit-key + spread sites keep one ordered
 		// element config, matching createElement without changing simple call sites.
-		ctx.runtimeNeeded.add('createElementFromConfig');
+		const config = inheritOriginLoc(b.object(propNodes), node);
+		const site = b.literal(invocationSite);
+		let descriptor;
+		if (readChildren === null) {
+			ctx.runtimeNeeded.add('createElementFromConfig');
+			descriptor = ssrCall('createElementFromConfig', [site, compExpr, config], node);
+		} else {
+			ctx.runtimeNeeded.add('createScopedElement');
+			descriptor = ssrCall('createScopedElement', [compExpr, config, readChildren, site], node);
+		}
 		ctx.runtimeNeeded.add('ssrChild');
-		const descriptor = ssrCall(
-			'createElementFromConfig',
-			[b.literal(invocationSite), compExpr, inheritOriginLoc(b.object(propNodes), node)],
-			node,
-		);
 		const child = ssrCall(
 			'ssrChild',
 			inherit === 2 ? [descriptor, b.id('__s'), b.literal(true)] : [descriptor, b.id('__s')],
@@ -19281,7 +19298,11 @@ function ssrEmitComponent(node, ctx, name, inlinedSubs, parentNs, cssHash, compo
 			node,
 		);
 	}
-	const props = inheritOriginLoc(b.object(propNodes), node);
+	let props = inheritOriginLoc(b.object(propNodes), node);
+	if (readChildren !== null) {
+		ctx.runtimeNeeded.add('ssrScopedChildren');
+		props = ssrCall('ssrScopedChildren', [props, readChildren], node);
+	}
 	const inheritArg = b.literal(inherit, inherit === 2 ? '2' : inherit ? 'true' : 'false');
 	const marker = node._octaneBindingSite
 		? b.literal(bindingMarker(node._octaneBindingSite, 'v'))
@@ -28942,6 +28963,17 @@ function inspectableArmValue(arm, ctx) {
 	return inspectableTemplateDirectives(output, ctx);
 }
 
+// The render-only blocks in the markup below a child are transparent as well. One in
+// an expression is not: both targets fold it there.
+function unwrapRenderOnlyBlocks(child, ctx) {
+	return mapAst(child, (node) => {
+		if (node.type === 'JSXCodeBlock' && !node.body?.length && node.render != null)
+			return unwrapRenderOnlyBlocks(node.render, ctx);
+		const markup = JSX_CHILDREN_BEARING_TYPES.has(node.type) && !isSplitHydrateBoundary(node, ctx);
+		return markup ? null : node;
+	});
+}
+
 // Lower one JSX child node to a `createElement` argument expression (or null to
 // drop it). Text → string literal (whitespace-only-with-newline indentation is
 // dropped, JSX rule); `{expr}` → the lowered inner expression; nested element →
@@ -28956,7 +28988,7 @@ function lowerInspectableJsxChild(child, ctx) {
 	if (child && child.type === 'JSXCodeBlock' && (child.body?.length ?? 0) === 0) {
 		return lowerJsxChild(child, ctx);
 	}
-	const prepared = lowerSetupValueDirectives(child, fold, ctx);
+	const prepared = lowerSetupValueDirectives(unwrapRenderOnlyBlocks(child, ctx), fold, ctx);
 	const t = prepared && prepared.type;
 	if (
 		t === 'JSXText' ||
@@ -29082,6 +29114,15 @@ function isStaticJsxValueExpression(expression, stableNames = null) {
 		value?.type === 'FunctionExpression' ||
 		(stableNames !== null && value?.type === 'Identifier' && stableNames.has(value.name))
 	);
+}
+
+// A variable is a value already. Any other dynamic child can run user code: a call, or
+// the getter of a property.
+function isReadInRenderScope(child) {
+	if (child.type !== 'JSXExpressionContainer') return false;
+	const { type } = unwrapTsExpr(child.expression);
+	if (type === 'JSXEmptyExpression' || type === 'Identifier') return false;
+	return !isStaticJsxValueExpression(child.expression);
 }
 
 // A spread runs no user code of its own until it copies properties, so a
@@ -41024,14 +41065,11 @@ function makeCompCall(
 			hasChildrenProp = true;
 			const childrenArgs = [b.id(childrenHelperName)];
 			const hydrateCaptures = hydrateChildrenCaptures(node, children, ctx);
-			if (
-				(ctx.autoMemo && ctx.mode !== 'server') ||
-				hydrateCaptures !== undefined ||
-				isCompiledViewTransition
-			) {
+			if (ctx.mode !== 'server' || hydrateCaptures !== undefined || isCompiledViewTransition) {
 				// These functions close over parent locals and are recreated on every
-				// render. A module-owned token distinguishes a real Provider body
-				// handoff from fresh captures without invalidating ordinary cache hits.
+				// render. A module-owned token distinguishes a real body handoff from
+				// fresh captures without invalidating ordinary cache hits. Every build
+				// needs it: another component's body lays out its slots differently.
 				const bodyIdentity = allocCompilerName(ctx, '__childrenBody');
 				ctx.hoistedHelpers.push(inheritOriginLoc(b.const(bodyIdentity, b.object([])), node));
 				childrenArgs.push(b.id(bodyIdentity));
