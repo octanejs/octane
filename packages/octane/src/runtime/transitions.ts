@@ -3036,10 +3036,11 @@ export function useDeferredValue<T>(
 		// the held swap's retry once an urgent update has scheduled a newer value's
 		// swap: the retry renders that value first, and committing it around the
 		// held boundary would leave the boundary on stale content with no batch
-		// to retry.
+		// to retry. Another transition's render doesn't touch a swap that waits.
 		if (
 			s.swap !== null &&
 			ROOT_RENDER_TRANSACTION !== null &&
+			transitionBatchReady(s.swap) &&
 			(Object.is(s.swapValue, value) || (s.scheduled && isHeldTransition(s.swap)))
 		)
 			noteTransitionBatch(ROOT_RENDER_TRANSACTION, rootTransitionBatch(s.swap));
