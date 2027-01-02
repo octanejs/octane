@@ -477,6 +477,7 @@ export const REQUIRED_PUBLIC_VALUE_EXPORTS = {
 		'ssrOptionValueSources',
 		'ssrPortal',
 		'ssrRenderComponent',
+		'ssrScopedChildren',
 		'ssrScriptInnerHtml',
 		'ssrSelectAttrs',
 		'ssrSelectScope',
