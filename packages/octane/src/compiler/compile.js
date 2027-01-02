@@ -41065,14 +41065,11 @@ function makeCompCall(
 			hasChildrenProp = true;
 			const childrenArgs = [b.id(childrenHelperName)];
 			const hydrateCaptures = hydrateChildrenCaptures(node, children, ctx);
-			if (
-				(ctx.autoMemo && ctx.mode !== 'server') ||
-				hydrateCaptures !== undefined ||
-				isCompiledViewTransition
-			) {
+			if (ctx.mode !== 'server' || hydrateCaptures !== undefined || isCompiledViewTransition) {
 				// These functions close over parent locals and are recreated on every
-				// render. A module-owned token distinguishes a real Provider body
-				// handoff from fresh captures without invalidating ordinary cache hits.
+				// render. A module-owned token distinguishes a real body handoff from
+				// fresh captures without invalidating ordinary cache hits. Every build
+				// needs it: another component's body lays out its slots differently.
 				const bodyIdentity = allocCompilerName(ctx, '__childrenBody');
 				ctx.hoistedHelpers.push(inheritOriginLoc(b.const(bodyIdentity, b.object([])), node));
 				childrenArgs.push(b.id(bodyIdentity));
