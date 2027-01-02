@@ -746,8 +746,8 @@ export function armTransitionFall(
 	)
 		return;
 	batch.falling = true;
-	TRANSITION_HOOK_DRIVER.fall(batch.hook!);
-	batch.hooks?.forEach(TRANSITION_HOOK_DRIVER.fall);
+	for (const hook of [batch.hook!, ...(batch.hooks ?? [])])
+		TRANSITION_HOOK_DRIVER.fall(hook, batch);
 }
 
 /**

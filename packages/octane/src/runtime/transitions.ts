@@ -2672,6 +2672,7 @@ function restoreAbortedFallHook(hook: TransitionHookSlot): void {
 	// The paused render never committed, so the DOM still shows isPending=true.
 	// Restore the slot flag directly without scheduling a spurious cue render.
 	hook.tentative = false;
+	hook.fell = null;
 	hook.isPending = true;
 }
 
@@ -2970,10 +2971,11 @@ export function armTransitionFalls(): void {
  * has no render queued publishes its edge when the drain settles, after every
  * hold the drain's renders decide.
  */
-export function fallTransitionHook(hook: TransitionHookSlot): void {
+export function fallTransitionHook(hook: TransitionHookSlot, batch: TransitionActionBatch): void {
 	if (hook.pendingBatches !== 1 || !hook.isPending || !hook.block.pending) return;
 	hook.isPending = false;
 	hook.tentative = true;
+	hook.fell = batch;
 	if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 		__profileSchedule(hook.block, 'transition-pending', hook.profileSlot);
 }
@@ -2991,6 +2993,7 @@ function raiseTransitionHook(hook: TransitionHookSlot): void {
 	// falling edge renders the cue again.
 	if (hook.block.pending) {
 		hook.tentative = false;
+		hook.fell = null;
 		hook.isPending = true;
 	} else hook.publish(true);
 }

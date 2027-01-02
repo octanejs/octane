@@ -6304,7 +6304,9 @@ function useTransitionImpl(
 			start: (fn) => runTransition(fn, hook),
 			publish: (pending, batch) => {
 				hook.tentative = false;
-				if (hook.isPending === pending || block.disposed) return;
+				// A falling edge that only a dropped render has shown comes again.
+				if ((hook.isPending === pending && (pending || hook.fell === null)) || block.disposed)
+					return;
 				hook.fell = batch ?? null;
 				hook.isPending = pending;
 				TRANSITION_HOOK_PUBLISH_DEPTH++;
@@ -6327,16 +6329,11 @@ function useTransitionImpl(
 		// finishes; publish() ignores a disposed block, and the batch releases the
 		// reference when its Action settles. No unmount-time cleanup is needed.
 	}
-	if (s.tentative) {
-		// A render that is dropped hasn't shown this falling edge.
-		journalRootProperty(s, 'isPending', true);
-		journalRootProperty(s, 'tentative', false);
-	}
 	if (s.fell !== null) {
 		// The falling edge belongs to its transition. If this render suspends, the
 		// transition waits with it: the drop rolls its updates back too. A root that
 		// waits renders them again with its retry.
-		if (inTransitionRender() && ROOT_RENDER_TRANSACTION!.owner.wakeable === null)
+		if (!s.tentative && inTransitionRender() && ROOT_RENDER_TRANSACTION!.owner.wakeable === null)
 			noteTransitionBatch(ROOT_RENDER_TRANSACTION!, rootTransitionBatch(s.fell));
 		journalRootProperty(s, 'fell', s.fell);
 		s.fell = null;
