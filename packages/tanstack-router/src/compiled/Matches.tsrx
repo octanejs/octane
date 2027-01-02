@@ -19,6 +19,7 @@ import { routerContext, matchContext, useRouter } from './bindings';
 import { useStore } from '../useStore';
 import { useTransitioner, usePresentedMatches } from '../Transitioner.tsrx';
 import { useHydrated } from '../ClientOnly.tsrx';
+import { hasSuspense } from '../hasSuspense';
 import { ErrorComponent } from '../ErrorComponent.tsrx';
 
 export function PreconfiguredRouterProvider(props: { router: AnyRouter }) @{
@@ -43,9 +44,16 @@ function CompiledMatches() @{
 	useLayoutEffect(() => setupRouterScrollRestoration(router));
 	useTransitioner(router);
 	@try {
-		<CompiledMatchesInner />
-	} @pending {
-		<CompiledPending route={rootRoute} />
+		// A page from the server keeps its document while something in the root waits.
+		@if (router.ssr) {
+			<CompiledMatchesInner />
+		} @else {
+			@try {
+				<CompiledMatchesInner />
+			} @pending {
+				<CompiledPending route={rootRoute} />
+			}
+		}
 	} @catch (error, reset) {
 		if (router.options.disableGlobalCatchBoundary) throw error;
 		const failure = resolveFailure(error, rootRoute, router, true);
@@ -99,15 +107,10 @@ export function CompiledMatch(props: { routeId: string }) @{
 	const store = router.stores.getMatchStore(props.routeId);
 	const ssr = useStore(store, (match: any) => match.ssr);
 	const route = (router.routesById as Record<string, any>)[props.routeId];
-	const pending = route.options.pendingComponent ?? router.options.defaultPendingComponent;
-	const errorComponent = route.options.errorComponent ?? router.options.defaultErrorComponent;
 	const noSsr = ssr === false || ssr === 'data-only';
-	const hasSuspense =
-		(!route.isRoot || route.options.wrapInSuspense || noSsr) &&
-		((route.options.wrapInSuspense ?? pending ?? errorComponent?.preload) || noSsr);
 	<CompiledWrap component={route.isRoot ? route.options.shellComponent : undefined}>
 		<CompiledContext context={matchContext} value={props.routeId}>
-			@if (hasSuspense) {
+			@if (hasSuspense(router, route, noSsr)) {
 				@try {
 					<CompiledMatchContent route={route} routeId={props.routeId} noSsr={noSsr} />
 				} @pending {
