@@ -479,28 +479,23 @@ function forBlockImpl<T>(
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 				__profileCount(ProfileCounter.FOR_EMPTY_MOUNT);
 			state.emptyBlock = b;
-			renderBlock(b);
+			// Its root slots insert where its content lands; its bound is the list's.
+			const land = (): void => {
+				if (b.disposed) return;
+				if (sentinel!.parentNode === frag) releaseFrontierSentinel(b, frag!, sentinel!, state.end);
+				b.startMarker = state.start;
+				b.endMarker = state.end;
+			};
+			try {
+				renderBlock(b);
+			} catch (error) {
+				// A branch that waits for data stays mounted: the list removes it by its bound.
+				if (sentinel !== null) land();
+				throw error;
+			}
 			if (sentinel !== null) {
-				if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) {
-					const emptyFrag = frag!;
-					const emptySentinel = sentinel;
-					TRANSITION_ROOT_DRIVER.defer(
-						() => {
-							if (b.disposed) return;
-							if (emptySentinel.parentNode === emptyFrag)
-								releaseFrontierSentinel(b, emptyFrag, emptySentinel, state.end);
-							b.startMarker = state.start;
-							b.endMarker = state.end;
-						},
-						undefined,
-						b,
-					);
-				} else {
-					// Its root slots insert where its content lands; its bound is the list's.
-					releaseFrontierSentinel(b, frag!, sentinel, state.end);
-					b.startMarker = state.start;
-					b.endMarker = state.end;
-				}
+				if (TRANSITION_ROOT_DRIVER && SLICE_YIELDED) TRANSITION_ROOT_DRIVER.defer(land, land, b);
+				else land();
 			}
 		}
 		// Advance the cursor past the whole @for so the next sibling's clone()
