@@ -43,9 +43,16 @@ function CompiledMatches() @{
 	useLayoutEffect(() => setupRouterScrollRestoration(router));
 	useTransitioner(router);
 	@try {
-		<CompiledMatchesInner />
-	} @pending {
-		<CompiledPending route={rootRoute} />
+		// A page from the server keeps its document while something in the root waits.
+		@if (router.ssr) {
+			<CompiledMatchesInner />
+		} @else {
+			@try {
+				<CompiledMatchesInner />
+			} @pending {
+				<CompiledPending route={rootRoute} />
+			}
+		}
 	} @catch (error, reset) {
 		if (router.options.disableGlobalCatchBoundary) throw error;
 		const failure = resolveFailure(error, rootRoute, router, true);
@@ -94,6 +101,12 @@ function CompiledWrap(props: { component?: any; children?: unknown }) @{
 	}
 }
 
+// The root route may render the document itself, so it only gets a Suspense boundary of
+// its own inside an explicit shell, when it opts in, or when it skips the server.
+function canWrapInSuspense(route: any, noSsr: boolean) {
+	return !route.isRoot || route.options.shellComponent || route.options.wrapInSuspense || noSsr;
+}
+
 export function CompiledMatch(props: { routeId: string }) @{
 	const router = useRouter();
 	const store = router.stores.getMatchStore(props.routeId);
@@ -103,7 +116,7 @@ export function CompiledMatch(props: { routeId: string }) @{
 	const errorComponent = route.options.errorComponent ?? router.options.defaultErrorComponent;
 	const noSsr = ssr === false || ssr === 'data-only';
 	const hasSuspense =
-		(!route.isRoot || route.options.wrapInSuspense || noSsr) &&
+		canWrapInSuspense(route, noSsr) &&
 		((route.options.wrapInSuspense ?? pending ?? errorComponent?.preload) || noSsr);
 	<CompiledWrap component={route.isRoot ? route.options.shellComponent : undefined}>
 		<CompiledContext context={matchContext} value={props.routeId}>
@@ -219,8 +232,12 @@ function CompiledMatchInner(props: { routeId: string; noSsr: boolean }) @{
 		search: match._strictSearch,
 	});
 	const key = remountDeps ? JSON.stringify(remountDeps) : undefined;
-	@if ((props.noSsr && !hydrated) || match.status === 'pending') {
-		<CompiledPending route={route} waitForTransition={match.status === 'pending' && !props.noSsr} />
+	// Pending UI in place of a root that renders the document would remove <html>.
+	// The match of a server-rendered page keeps its data, so it stays as it is.
+	const pending =
+		match.status === 'pending' && (!router.ssr || canWrapInSuspense(route, props.noSsr));
+	@if ((props.noSsr && !hydrated) || pending) {
+		<CompiledPending route={route} waitForTransition={pending && !props.noSsr} />
 	} @else if (match.status === 'notFound') {
 		<CompiledNotFound route={route} error={match.error} />
 	} @else if (match.status === 'error') {
