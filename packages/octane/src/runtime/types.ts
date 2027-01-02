@@ -1042,6 +1042,8 @@ export interface ChildSlot {
 }
 
 export interface TrySlot {
+	/** Shows an error of the boundary's content in its @catch. */
+	fail: TryHandler;
 	/** Only an initial hydrated primary discarded by suspension needs transfer. */
 	retrySignalOwners?: SignalRetryOwners | undefined;
 	__kind: 'trySlotSlot';
@@ -1141,8 +1143,17 @@ export interface TrySlot {
 	next: SlotNext | null;
 }
 
-/** DOM handlers return their own surviving catch block; external bridges return void. */
-export type TryHandler = (err: any) => Block | null | void;
+/** The kind of render that threw. Without one, the error comes from an effect or a ref. */
+export type FailedMode = 'urgent' | 'transition' | undefined;
+/**
+ * DOM handlers return their own surviving catch block; external bridges return void.
+ * `late`: the error of a cleanup that ran after its content had left. `false`: nobody can show it.
+ */
+export type TryHandler = (
+	err: any,
+	mode?: FailedMode,
+	late?: boolean,
+) => Block | null | void | false;
 
 export interface ActivitySlot {
 	__kind: 'activityBlockSlot';

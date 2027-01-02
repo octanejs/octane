@@ -105,6 +105,37 @@ function Basket(props) @{
 	<p>{('basket ' + basket + '. ') as string}</p>
 }
 
+function Note(props) @{
+	const [note, setNote] = useState('');
+	props.page.setNote = setNote;
+	<p>{((typeof note === 'string' ? note : use(note)) + '. ') as string}</p>
+}
+
+/** The note can wait with the product, in a @try without a @catch. */
+export function NotePage(props) @{
+	const { page } = props;
+	const [visits, setVisits] = useState(0);
+	page.setVisits = setVisits;
+	<>
+		<Cue page={page} />
+		<p>{('visits ' + visits + '. ') as string}</p>
+		@try {
+			@try {
+				<>
+					<Product page={page} />
+					<Note page={page} />
+				</>
+			} @pending {
+				<p>{'loading note. '}</p>
+			}
+		} @pending {
+			<p>{'loading. '}</p>
+		} @catch (error) {
+			<Fallback text={page.near} error={error} />
+		}
+	</>
+}
+
 /** A visible part, and a hidden tab with a @pending around the @try. */
 export function BasketPage(props) @{
 	const { page } = props;

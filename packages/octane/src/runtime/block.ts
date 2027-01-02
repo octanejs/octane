@@ -376,6 +376,8 @@ export class BlockImpl {
 export interface BlockRare {
 	// Try/Suspense/Activity boundary registration on the boundary's own blocks.
 	tryHandler: TryHandler | undefined;
+	/** On the content of a @catch or @pending: where an error goes that it throws as it leaves. */
+	leaveHandler: TryHandler | undefined;
 	suspenseHandler:
 		| ((
 				thenable: TrackedThenable<unknown>,
@@ -404,7 +406,8 @@ export interface BlockRare {
 	// the guard treats as a fresh chain with a zero count and no pending error.
 	updateChain: number;
 	updateCount: number;
-	updateError: boolean;
+	// It's an object if a @catch resets itself without end: `cause` is the error it can't get rid of.
+	updateError: boolean | { cause: unknown };
 	// useEffectEvent updates publish only for the latest render of this Block that
 	// completed: `eventRender` versions each render attempt and `eventCommitted`
 	// records the last one that completed. Zero means the Block has never called
@@ -425,6 +428,7 @@ export interface BlockRare {
 export function blockRare(block: Block): BlockRare {
 	return (block.rare ??= {
 		tryHandler: undefined,
+		leaveHandler: undefined,
 		suspenseHandler: undefined,
 		trySlot: undefined,
 		activitySlot: undefined,
@@ -1110,12 +1114,16 @@ function dispatchTeardownErrors(): void {
 	TEARDOWN_BLOCK = null;
 	if (errs !== null && h !== null) {
 		for (let i = 0; i < errs.length; i++) {
-			reportCaughtError(blk, errs[i], h(errs[i]));
+			const err = errs[i];
+			// Reported at once, even if the @catch is still hidden: see reportEffectError.
+			if (h(err, undefined, true) !== false) reportCaughtError(blk, err);
+			else if (!reportUncaughtError(blk, err)) console.error(err);
 		}
 	}
 }
 
-export function unmountBlock(block: Block, detachDom: boolean = true): void {
+/** `whole`: `block` is an arm of a @try that leaves with it, so its @catch can't take an error. */
+export function unmountBlock(block: Block, detachDom = true, whole = false): void {
 	if (block.disposed) return;
 	if (
 		ROOT_RENDER_ROLLBACK &&
@@ -1132,7 +1140,11 @@ export function unmountBlock(block: Block, detachDom: boolean = true): void {
 		return;
 	}
 	if (TEARDOWN_DEPTH === 0) {
-		TEARDOWN_HANDLER = CATCH_ARM_ENABLED ? resolveTeardownHandler(block.parentBlock, block) : null;
+		// The @catch that replaces a @try body stays, and takes the errors of its cleanups.
+		TEARDOWN_HANDLER = CATCH_ARM_ENABLED
+			? (!whole && block.rare?.leaveHandler) ||
+				resolveTeardownHandler(whole ? block.parentBlock : block, block)
+			: null;
 		TEARDOWN_BLOCK = block;
 	}
 	TEARDOWN_DEPTH++;

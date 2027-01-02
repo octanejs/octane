@@ -13385,9 +13385,10 @@ function prepareAuthoredAst(source, cleanFilename, options) {
 			getCommentHandlers(source, unattached).add_comments(parsed);
 		}
 	}
-	const ast = markParserSensitiveHosts(
+	let ast = markParserSensitiveHosts(
 		declareBareForBindings(normalizeAuthoredJsxLiterals(parsed), source, cleanFilename),
 	);
+	if (source.includes('noscript')) ast = markNoscriptStyles(ast);
 	analyzeTsrx(ast, cleanFilename);
 	assertForOfHeaders(ast, source, cleanFilename);
 	assertNoDirectiveBodyVars(ast, source, cleanFilename);
@@ -26434,10 +26435,10 @@ function requiresTemplateNormalization(
 	}
 	// A Float style resource (`<style href precedence>`) must enter template
 	// normalization so the HeadHoist partition claims it; scoped-CSS styles are
-	// invisible to the value-position tree and keep returning false. Gated on
-	// allowHeadHoists like `<title>`/`<script>`: SVG has its own `<style>`.
+	// invisible to the value-position tree and keep returning false. In the
+	// children of a component it's a value with its own renderer (lowerJsxChild).
 	if (t === 'JSXStyleElement') {
-		return parentNs !== 'svg' && allowHeadHoists && headResourceKind(node) === 'style';
+		return allowHeadHoists && headResourceKind(node) === 'style';
 	}
 	if (t !== 'Element' && t !== 'JSXElement') return false;
 	if (isLongFormTemplateSentinel(node, parentNs, allowHeadHoists, ctx)) return true;
@@ -27275,6 +27276,11 @@ function extractFragment(node, ctx, holeProps, parentNs = 'html', inDescriptor =
 			} else {
 				newChildren.push(extractFragment(child, ctx, holeProps, childNs));
 			}
+		} else if (headResourceKind(child) === 'style') {
+			newChildren.push(extractFragment(child, ctx, holeProps, childNs));
+		} else if (t === 'HeadHoist') {
+			// From a block that prepareSetupValueDirective has normalized.
+			newChildren.push({ ...child, element: extractFragment(child.element, ctx, holeProps) });
 		} else if (t === 'Fragment' || t === 'JSXFragment') {
 			// A fragment nested inside the returned fragment shares the hoisted
 			// renderer. Extract its dynamic values/directives too; leaving it raw would
@@ -28980,7 +28986,8 @@ function lowerInspectableJsxChild(child, ctx) {
 		t === 'JSXElement' ||
 		t === 'Element' ||
 		t === 'JSXFragment' ||
-		t === 'Fragment'
+		t === 'Fragment' ||
+		headResourceKind(prepared) === 'style'
 	) {
 		return lowerJsxChild(prepared, ctx);
 	}
@@ -29009,6 +29016,14 @@ function lowerJsxChild(child, ctx) {
 		const fold = ctx._valueDirectiveLowering;
 		if (fold != null) return fold(child);
 		rejectUnownedValueDirective(child);
+	}
+	if (headResourceKind(child) === 'style') {
+		if (child._octaneNoscript) return null;
+		// A value can't hold it, so a renderer of its own puts it in the head.
+		const fold = ctx._valueDirectiveLowering;
+		if (fold != null) return fold(child);
+		const block = { type: 'JSXCodeBlock', body: [], render: setupDirectiveFragment(child) };
+		return rewriteJsxValues(childCodeBlockArrow(inheritOriginLoc(block, child)), ctx);
 	}
 	if (t === 'JSXCodeBlock') {
 		// A render-only block is transparent grouping, as under a template host.
@@ -30711,6 +30726,22 @@ function markParserSensitiveHosts(ast) {
 		: ast;
 }
 
+// The CSS in a `<noscript>` is for pages that don't run scripts. lowerJsxChild
+// would put a style resource there in the head of every page, so it skips these.
+function markNoscriptStyles(ast, inNoscript = false) {
+	return mapAst(ast, (node) => {
+		if (inNoscript) {
+			return headResourceKind(node) === 'style' ? { ...node, _octaneNoscript: true } : null;
+		}
+		if (node.type !== 'JSXElement' || jsxTagName(node) !== 'noscript') return null;
+		return {
+			...node,
+			openingElement: markNoscriptStyles(node.openingElement, true),
+			children: markNoscriptStyles(node.children, true),
+		};
+	});
+}
+
 function rewriteImperativeHeadElements(node, ctx, namespace = 'html', inNoscript = false) {
 	if (node?.type !== 'JSXElement' && node?.type !== 'JSXFragment') return node;
 	const tag = jsxTagName(node);
@@ -30995,8 +31026,8 @@ function normalizeChildren(
 				continue;
 			}
 			// `<style href precedence>` is a Float style resource, not scoped CSS —
-			// partition it to the head channel like precedence links.
-			if (!inSvg && !inNoscript && headResourceKind(n) === 'style') {
+			// partition it to the head channel like precedence links, in an SVG too.
+			if (!inNoscript && headResourceKind(n) === 'style') {
 				out.push({ type: 'HeadHoist', element: n });
 				continue;
 			}

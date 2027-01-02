@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as devalue from 'devalue';
 import {
 	createDataOwner,
@@ -19,6 +19,7 @@ import {
 } from '../src/data/index.js';
 import { createDataHandler } from '../src/data/server.js';
 import { holdOneReply, schema } from './_data-todos.js';
+import { collectGarbage } from './_helpers.js';
 
 interface BookRow {
 	id: string;
@@ -1001,7 +1002,12 @@ describe('octane/data views', () => {
 				return reply;
 			};
 			const { port1, port2 } = new MessageChannel();
-			if (where !== 'alone') createDataOwner({ transport }).connect(port1);
+			if (where !== 'alone') {
+				const owner = createDataOwner({ transport });
+				owner.connect(port1);
+				// Else its timer runs on, and can fire in a later test that counts timers.
+				onTestFinished(() => owner.disconnect(port1));
+			}
 			const store =
 				where === 'alone'
 					? createDataStore({ transport })
@@ -1629,6 +1635,479 @@ describe('octane/data views', () => {
 			expect(again.getSnapshot().stale).toBe(false);
 		},
 	);
+
+	it('keeps the newest text when a load sent after a write reaches the server before it', async () => {
+		const arrives = Promise.withResolvers<void>();
+		let sent = 0;
+		const { store, shown, answer, handled } = await answering({
+			before: (key) => (key === 'b1' && ++sent === 2 ? arrives.promise : undefined),
+		});
+		const first = store.write(rename, { id: 'b1', title: 'M' });
+		await handled('b1');
+		const second = store.write(rename, { id: 'b1', title: 'Mi' });
+		await answer('b1');
+		await first;
+		store.invalidate(['library']);
+		await answer('books.library 0');
+		arrives.resolve();
+		await answer('b1');
+		await second;
+		expect(shown).toEqual(['Book 01', 'M', 'Mi']);
+	});
+
+	it('keeps the newest text when a load reads from a database copy that lags two writes behind', async () => {
+		const { server, store, shown, answer, handled } = await answering();
+		const first = store.write(rename, { id: 'b1', title: 'M' });
+		await answer('b1');
+		await first;
+		const second = store.write(rename, { id: 'b1', title: 'Mi' });
+		await handled('b1');
+		server.books.get('b1')!.title = 'Book 01';
+		store.invalidate(['library']);
+		await answer('books.library 0');
+		await answer('b1');
+		await second;
+		expect(shown).toEqual(['Book 01', 'M', 'Mi']);
+	});
+
+	/** Someone types into the title of 'b1'. */
+	async function typing() {
+		const scene = await answering();
+		const { server, store, shown, answer } = scene;
+		const type = async (...typed: string[]) => {
+			for (const title of typed) {
+				const saved = store.write(rename, { id: 'b1', title });
+				await answer('b1');
+				await saved;
+			}
+		};
+		/** The server's row, or as it was with `row`, arrives through the feed. */
+		const feed = async (row: Partial<BookRow> = {}) => {
+			receive(store, [{ put: Book, value: { ...server.books.get('b1')!, ...row } }]);
+			await quiet();
+		};
+		await type('M', 'Mi');
+		shown.length = 0;
+		return { ...scene, type, feed };
+	}
+
+	it("loads the newest text again after somebody else's change brought earlier text back", async () => {
+		const { server, shown, answer, handled, type, feed } = await typing();
+		await type('Min');
+		server.books.get('b1')!.starred = true;
+		await feed({ title: 'M' });
+		expect(shown).toEqual(['Min', 'M*']);
+		await vi.waitFor(() => handled('books.library 0'), { timeout: 5000 });
+		await answer('books.library 0');
+		expect(shown).toEqual(['Min', 'M*', 'Min*']);
+	});
+
+	it('loads a field again that a write added and a late event lacks', async () => {
+		const { server, store, all, answer, handled } = await answering();
+		const before = { ...server.books.get('b1')!, title: 'Theirs' };
+		server.books.set('b1', { ...before });
+		const noted = store.write(rename, { id: 'b1', note: 'Mine' });
+		await answer('b1');
+		await noted;
+		receive(store, [{ put: Book, value: before }]);
+		const note = () => all.getSnapshot().value!.find(({ id }) => id === 'b1')!.note;
+		expect(note()).toBeUndefined();
+		await vi.waitFor(() => handled('books.library 0'), { timeout: 5000 });
+		await answer('books.library 0');
+		expect(note()).toBe('Mine');
+	});
+
+	it('loads a list on first use that was saved before a late event was checked', async () => {
+		const persist = {
+			storage: memoryStorage(),
+			partition: 'ada',
+			key: 'a session secret of at least sixteen bytes',
+			delay: 0,
+		};
+		const server = libraryServer(2);
+		const open = async () => {
+			const store = createDataStore({ persist, transport: server.transport });
+			const books = store.read({ ...library, fresh: Infinity, persist: true });
+			await ready(books);
+			return { store, books };
+		};
+		const { store, books } = await open();
+		const before = { ...server.books.get('b1')! };
+		await store.write(rename, { id: 'b1', title: 'Mine' });
+		receive(store, [{ put: Book, value: before }]);
+		expect(titles(books)).toEqual(['Book 00', 'Book 01']);
+		await store.dispose();
+		const next = await open();
+		await vi.waitFor(() => expect(titles(next.books)).toEqual(['Book 00', 'Mine']));
+	});
+
+	it('moves a record back to the list it was written to after an event from before the write', async () => {
+		const server = libraryServer(3);
+		const store = createDataStore({ transport: server.transport });
+		const [shelfA, shelfB] = (['A', 'B'] as const).map((name) => onShelf(name)(store));
+		await Promise.all([ready(shelfA!), ready(shelfB!)]);
+		const before = { ...server.books.get('b1')! };
+		await store.write(rename, { id: 'b1', shelf: 'B' });
+		receive(store, [{ put: Book, value: before }]);
+		expect(titles(shelfB!)).toEqual(['Book 00']);
+		await vi.waitFor(() => expect(titles(shelfB!)).toEqual(['Book 01', 'Book 00']), {
+			timeout: 5000,
+		});
+		expect(titles(shelfA!)).toEqual(['Book 02']);
+	});
+
+	it('finds a record that somebody else moved back while the write that moved it was out', async () => {
+		const server = libraryServer(3);
+		const { transport, hold, answered, release } = holdOneReply(server.transport);
+		const store = createDataStore({ transport });
+		const [shelfA, shelfB] = (['A', 'B'] as const).map((name) => onShelf(name)(store));
+		await Promise.all([ready(shelfA!), ready(shelfB!)]);
+		/** How many shelves had the book at each step. */
+		const on: number[] = [];
+		for (const handle of [shelfA!, shelfB!])
+			handle.subscribe(() =>
+				on.push([shelfA!, shelfB!].filter((each) => titles(each)!.includes('Book 01')).length),
+			);
+		hold();
+		const mine = store.write(rename, { id: 'b1', shelf: 'B' });
+		await answered;
+		const theirs = { ...server.books.get('b1')!, shelf: 'A' as const };
+		server.books.set('b1', theirs);
+		receive(store, [{ put: Book, value: theirs }]);
+		release();
+		await mine;
+		expect(titles(shelfB!)).toEqual(['Book 01', 'Book 00']);
+		await vi.waitFor(() => expect(titles(shelfA!)).toEqual(['Book 02', 'Book 01']), {
+			timeout: 5000,
+		});
+		expect(titles(shelfB!)).toEqual(['Book 00']);
+		expect(new Set(on)).toEqual(new Set([1]));
+	});
+
+	it('finds a record that left its list on the server before its event came', async () => {
+		const server = libraryServer(3);
+		const store = createDataStore({ transport: server.transport });
+		const [shelfA, shelfB] = (['A', 'B'] as const).map((name) => onShelf(name)(store));
+		await Promise.all([ready(shelfA!), ready(shelfB!)]);
+		const before = { ...server.books.get('b1')! };
+		await store.write(rename, { id: 'b1', title: 'Mine' });
+		receive(store, [{ put: Book, value: before }]);
+		server.books.get('b1')!.shelf = 'B';
+		await vi.waitFor(() => expect(titles(shelfB!)).toEqual(['Mine', 'Book 00']), {
+			timeout: 5000,
+		});
+		expect(titles(shelfA!)).toEqual(['Book 02']);
+	});
+
+	it('shows at once that somebody else took a star back', async () => {
+		const { server, store, shown, answer, feed } = await typing();
+		const starred = store.write(star, { id: 'b1', starred: true });
+		await answer('b1');
+		await starred;
+		server.books.get('b1')!.starred = false;
+		await feed();
+		expect(shown).toEqual(['Mi*', 'Mi']);
+	});
+
+	it('loads a list once after late events for two records', async () => {
+		const server = libraryServer(2);
+		const store = createDataStore({ transport: server.transport });
+		const books = store.read({ ...library, fresh: Infinity });
+		await ready(books);
+		const before = [...server.books.values()].map((book) => ({ ...book }));
+		await Promise.all(
+			before.map(({ id }, index) => store.write(rename, { id, title: `Mine ${index}` })),
+		);
+		server.log.length = 0;
+		for (const value of before) {
+			receive(store, [{ put: Book, value }]);
+			await quiet();
+		}
+		expect(titles(books)).toEqual(['Book 00', 'Book 01']);
+		await vi.waitFor(() => expect(titles(books)).toEqual(['Mine 0', 'Mine 1']), { timeout: 5000 });
+		// The second check would come a little later.
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(server.log).toHaveLength(1);
+	});
+
+	/** Some books, and a write to the first. Timers and the store's clock are the test's. */
+	async function written(count = 2) {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+		onTestFinished(() => void vi.useRealTimers());
+		const server = libraryServer(count);
+		const store = createDataStore({
+			transport: async (request, signal) => {
+				// A field that the server doesn't keep.
+				const { from, ...input } = request.input as { from?: string };
+				if (from === 'offline') throw new Error('offline');
+				if (from === 'nobody') return new Promise(() => {});
+				return server.transport({ ...request, input }, signal);
+			},
+		});
+		const books = store.read({ ...library, fresh: Infinity });
+		const close = books.subscribe(() => {});
+		// The list is sorted by title, so its order changes with them.
+		const book = (id: string) => books.getSnapshot().value!.find((row) => row.id === id)!;
+		const shown = () => [book('b0').title, book('b1').title];
+		const later = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+		await later(0);
+		const rows = () => [...server.books.values()].map((book) => ({ ...book }));
+		const before = rows();
+		const write = store.write(rename, { id: 'b0', title: 'Mine' });
+		const feed = (value: BookRow) => receive(store, [{ put: Book, value }]);
+		return { server, store, close, book, shown, later, rows, before, write, feed };
+	}
+
+	it.each([
+		['another record is written', { id: 'b1', starred: true }],
+		['a write to the same record is refused', { id: 'b0', starred: true }],
+		['a write to the same record gets no answer', { id: 'b0', starred: true, from: 'offline' }],
+	])('loads a list after a late event when %s before the check', async (_, input) => {
+		const { server, store, shown, later, before, write, feed } = await written();
+		await write;
+		// The write is remembered for 5 seconds, and the check comes a second after the event.
+		await later(4900);
+		feed(before[0]!);
+		await later(200);
+		server.refuse.add('b0');
+		await store.write(rename, input).catch(() => {});
+		expect(shown()).toEqual(['Book 00', 'Book 01']);
+		await later(1000);
+		expect(shown()).toEqual(['Mine', 'Book 01']);
+	});
+
+	it('loads a list a second after a late event, also when another record is due earlier', async () => {
+		const { store, shown, later, rows, before, write, feed } = await written();
+		await write;
+		await store.write(rename, { id: 'b1', title: 'First' });
+		const between = rows();
+		await store.write(rename, { id: 'b1', title: 'Last' });
+		await later(4000);
+		feed(before[0]!);
+		await later(800);
+		feed(before[1]!);
+		await later(400);
+		// The writes are forgotten by now, and the second record's check is still to come.
+		feed(between[1]!);
+		expect(shown()).toEqual(['Mine', 'First']);
+		await later(1000);
+		expect(shown()).toEqual(['Mine', 'Last']);
+	});
+
+	it('loads a list a second after the first late event while more of them follow', async () => {
+		const { server, shown, later, before, write, feed } = await written();
+		await write;
+		server.log.length = 0;
+		for (let event = 0; event < 3; event++) {
+			feed({ ...before[0]!, note: `event ${event}` });
+			await later(300);
+		}
+		expect(shown()).toEqual(['Book 00', 'Book 01']);
+		await later(100);
+		expect(shown()).toEqual(['Mine', 'Book 01']);
+		expect(server.log).toHaveLength(1);
+	});
+
+	it('loads a list after two late events that lack a new field, the first before the reply', async () => {
+		const { server, store, book, later, before, write, feed } = await written();
+		await write;
+		server.hold();
+		const noted = store.write(rename, { id: 'b0', note: 'Mine' });
+		await later(0);
+		feed({ ...before[0]!, title: 'Mine' });
+		server.release();
+		await noted;
+		feed({ ...before[0]!, title: 'Mine' });
+		expect(book('b0').note).toBeUndefined();
+		await later(2000);
+		expect(book('b0').note).toBe('Mine');
+	});
+
+	it('loads a list after a late event when the reply to the last write was empty', async () => {
+		const { store, shown, later, rows, write, feed } = await written();
+		await write;
+		const between = rows();
+		await store.write(renameBlind, { id: 'b0', title: 'Last' });
+		await later(100);
+		feed(between[0]!);
+		expect(shown()).toEqual(['Mine', 'Book 01']);
+		await later(1000);
+		expect(shown()).toEqual(['Last', 'Book 01']);
+	});
+
+	it('loads a list after a late event when an earlier write is settled after the last one', async () => {
+		const { server, store, shown, later, rows, write, feed } = await written();
+		await write;
+		const lost = { id: 'b0', title: 'First', from: 'offline' };
+		const error = await store.write(rename, lost).catch((reason) => reason);
+		server.books.get('b0')!.title = 'First';
+		const between = rows();
+		await store.write(rename, { id: 'b0', title: 'Last' });
+		store.settle(error.operationId, true, between[0]!);
+		await later(100);
+		feed(between[0]!);
+		expect(shown()).toEqual(['First', 'Book 01']);
+		await later(1000);
+		expect(shown()).toEqual(['Last', 'Book 01']);
+	});
+
+	it('loads a list after a late event when the server handled the last write first', async () => {
+		const { server, store, shown, later, rows, write, feed } = await written();
+		await write;
+		const slow = { id: 'b0', title: 'Last', from: 'offline' };
+		const error = await store.write(rename, slow).catch((reason) => reason);
+		await store.write(rename, { id: 'b0', starred: false });
+		const between = rows();
+		server.books.get('b0')!.title = 'Last';
+		store.settle(error.operationId, true, rows()[0]!);
+		await later(100);
+		feed(between[0]!);
+		expect(shown()).toEqual(['Mine', 'Book 01']);
+		await later(1000);
+		expect(shown()).toEqual(['Last', 'Book 01']);
+	});
+
+	it('loads a list after a late event when an earlier one had what is written last', async () => {
+		const { server, store, shown, later, before, write, feed } = await written();
+		await write;
+		server.books.get('b0')!.title = 'Last';
+		feed({ ...before[0]!, title: 'Last' });
+		await store.write(rename, { id: 'b0', title: 'Between' });
+		await store.write(rename, { id: 'b0', title: 'Last' });
+		await later(1500);
+		feed({ ...before[0]!, title: 'Between' });
+		expect(shown()).toEqual(['Between', 'Book 01']);
+		await later(1000);
+		expect(shown()).toEqual(['Last', 'Book 01']);
+	});
+
+	it('loads a list after a late event when a late reply brings the deleted record back', async () => {
+		const { server, store, book, later, before, write, feed } = await written();
+		await write;
+		const slow = { id: 'b0', starred: false, from: 'offline' };
+		const error = await store.write(rename, slow).catch((reason) => reason);
+		feed(before[0]!);
+		server.books.delete('b0');
+		receive(store, [{ remove: Book, id: 'b0' }]);
+		expect(book('b0')).toBeUndefined();
+		store.settle(error.operationId, true, { ...before[0]!, title: 'Mine', starred: false });
+		expect(book('b0').title).toBe('Mine');
+		await later(1000);
+		expect(book('b0')).toBeUndefined();
+	});
+
+	it('loads a list after a late event for a record that was deleted and restored', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+		onTestFinished(() => void vi.useRealTimers());
+		const server = libraryServer(1);
+		const store = createDataStore({ transport: server.transport });
+		// Not a view, so a restored record is only in the list's own value.
+		const found = store.read(search, { q: '' });
+		found.subscribe(() => {});
+		await vi.advanceTimersByTimeAsync(0);
+		const before = { ...server.books.get('b0')! };
+		await store.write(remove, { id: 'b0' });
+		server.books.set('b0', { ...before });
+		await found.refresh();
+		await store.write(renameBlind, { id: 'b0', title: 'Mine' });
+		await vi.advanceTimersByTimeAsync(100);
+		expect(titles(found)).toEqual(['Mine']);
+		receive(store, [{ put: Book, value: before }]);
+		expect(titles(found)).toEqual(['Book 00']);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(titles(found)).toEqual(['Mine']);
+	});
+
+	it('loads a list after a late event when the write was out for long', async () => {
+		const { server, store, shown, later, before, write, feed } = await written();
+		await write;
+		server.hold();
+		const last = store.write(rename, { id: 'b0', title: 'Last' });
+		await later(6000);
+		const other = store.write(rename, { id: 'b1', starred: true });
+		await later(0);
+		server.release();
+		await Promise.all([last, other]);
+		feed(before[0]!);
+		expect(shown()).toEqual(['Book 00', 'Book 01']);
+		await later(1000);
+		expect(shown()).toEqual(['Last', 'Book 01']);
+	});
+
+	it.each(['offline', 'nobody'])(
+		'forgets a write after 5 seconds while an earlier one has no answer, from %s',
+		async (from) => {
+			const { store, later, write } = await written(3);
+			await write;
+			const open = { id: 'b0', title: 'Open', from };
+			void store.write(rename, open).catch(() => {});
+			const forgotten = await (async () => {
+				const input = { id: 'b1', title: 'Mine' };
+				await store.write(rename, input);
+				return new WeakRef(input);
+			})();
+			await later(6000);
+			// The next write forgets the ones before it.
+			await store.write(rename, { id: 'b2', title: 'Mine' });
+			vi.useRealTimers();
+			await collectGarbage();
+			expect(forgotten.deref()).toBeUndefined();
+		},
+	);
+
+	it.each(['before', 'after'])(
+		'loads nothing when the server changed or dropped what was written, with its event %s the reply',
+		async (when) => {
+			const { server, store, shown, later, before, write, feed } = await written();
+			await write;
+			server.log.length = 0;
+			server.hold();
+			const input = { id: 'b0', title: 'Last ', from: 'a list' };
+			const last = store.write(rename, input);
+			await later(0);
+			if (when === 'before') feed({ ...before[0]!, title: 'Last' });
+			server.release();
+			await last;
+			if (when === 'after') feed({ ...before[0]!, title: 'Last' });
+			await later(3000);
+			expect(shown()).toEqual(['Last', 'Book 01']);
+			expect(server.log).toEqual(['patch b0']);
+		},
+	);
+
+	it.each(['deleted here', 'deleted elsewhere', 'closed', 'disposed'])(
+		'loads nothing for a late event when the record or its list is %s before the check',
+		async (how) => {
+			const { server, store, close, later, before, write, feed } = await written();
+			await write;
+			feed(before[0]!);
+			await later(200);
+			if (how === 'deleted here') await store.write(remove, { id: 'b0' });
+			else if (how === 'deleted elsewhere') receive(store, [{ remove: Book, id: 'b0' }]);
+			else if (how === 'closed') close();
+			else {
+				await store.dispose();
+				expect(vi.getTimerCount()).toBe(0);
+			}
+			server.log.length = 0;
+			await later(3000);
+			expect(server.log).toEqual([]);
+			// A closed list has a timer of its own, which drops it later.
+			expect(vi.getTimerCount()).toBe(how === 'closed' ? 1 : 0);
+		},
+	);
+
+	it('loads nothing once the feed has brought what was written last', async () => {
+		const { server, shown, type, feed } = await typing();
+		await type('Min', 'Min');
+		server.log.length = 0;
+		await feed({ title: 'Mi' });
+		await feed();
+		expect(shown).toEqual(['Min', 'Mi', 'Min']);
+		// The store loads a second after an event that may be older than a write.
+		await new Promise((resolve) => setTimeout(resolve, 1100));
+		expect(server.log).toEqual([]);
+	});
 
 	it("checks somebody else's change that came between two writes, the second refused", async () => {
 		const { server, store, shown, answer, handled } = await answering();
