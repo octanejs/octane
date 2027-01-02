@@ -151,6 +151,12 @@ export function seedOrCreate<T>(site: string, factory: () => T): T {
 export let USE_READS = 0;
 export let USE_WAITS = 0;
 
+/** A boundary shows its own @pending: what its body read doesn't count for the render around it. */
+export function resetUseCounts(reads: number, waits: number): void {
+	USE_READS = reads;
+	USE_WAITS = waits;
+}
+
 export function useThenable<T>(thenable: TrackedThenable<T>, replaceOnResume = false): T {
 	const block = CURRENT_BLOCK!;
 	const rare = blockRare(block);

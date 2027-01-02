@@ -494,6 +494,8 @@ export interface FailsBetweenSectionsProps extends Pick<HidingCleanupProps, 'err
 	lateError?: Error;
 	/** What the @catch loads for an error message, and for what came back. It shows at once if there is nothing. */
 	details: Record<string, Promise<string> | undefined>;
+	/** What an area in the @catch loads, which has a @pending of its own. */
+	area?: () => Promise<string>[];
 	onCommit: (entry: string) => void;
 }
 
@@ -554,6 +556,11 @@ function DetailsOfError(props: { error: Error; details: FailsBetweenSectionsProp
 	<span>{(props.error.message + ' ' + text + (more ? ' ' + use(more) : '')) as string}</span>
 }
 
+function LoadedArea(props: { load: () => Promise<string>[] }) @{
+	const texts = props.load().map((text) => use(text));
+	<i>{texts.join(' ') as string}</i>
+}
+
 /** One commit updates both sections and replaces the content between them. */
 export function FailsBetweenSectionsHost(props: FailsBetweenSectionsProps) @{
 	<>
@@ -572,7 +579,16 @@ export function FailsBetweenSectionsHost(props: FailsBetweenSectionsProps) @{
 					<FailingContent {...props} />
 				} @catch (error, reset) {
 					props.api.reset = reset;
-					<DetailsOfError error={error as Error} details={props.details} />
+					<>
+						@if (props.area) {
+							@try {
+								<LoadedArea load={props.area} />
+							} @pending {
+								<i>loading</i>
+							}
+						}
+						<DetailsOfError error={error as Error} details={props.details} />
+					</>
 				}
 			}
 		</div>

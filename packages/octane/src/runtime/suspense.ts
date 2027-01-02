@@ -142,6 +142,7 @@ import {
 	resumeOnSettle,
 	USE_READS,
 	USE_WAITS,
+	resetUseCounts,
 	blockIsAncestor,
 	useBatchImpl,
 } from './use.js';
@@ -1437,8 +1438,11 @@ function showWaitingError<S extends TrySlot | ErrorSlot>(
 		const previous = reads;
 		const readsBefore = USE_READS;
 		const waitsBefore = USE_WAITS;
-		inBoundaryRender(state, () => switchToArm(state, error, false, 'urgent'));
-		reads = readsOfAttempt(readsBefore, waitsBefore);
+		inBoundaryRender(state, () => {
+			switchToArm(state, error, false, 'urgent');
+			// Before the commit, whose effects can render something else.
+			reads = readsOfAttempt(readsBefore, waitsBefore);
+		});
 		// A promise that is thrown without use() may be new each time, so it gets only ten tries.
 		tries -= reads < 0 ? 5 : 1;
 		// If it waits in a use() again without more data, each try starts its request anew.
@@ -2497,6 +2501,8 @@ export function mountTry(state: TrySlot, claimsRetryOwners = false): void {
 	const b = createTryBody(state, bStart, bEnd, armParent);
 	state.block = b;
 	const unwindMark = TRANSITION_ROOT_DRIVER && SLICE_ACTIVE ? sliceUnwindLength() : -1;
+	const readsBefore = USE_READS;
+	const waitsBefore = USE_WAITS;
 	try {
 		if (hydration !== null)
 			ensureHydrationSuspense().renderTryBody(hydration, b, state.catchBody !== null);
@@ -2518,6 +2524,7 @@ export function mountTry(state: TrySlot, claimsRetryOwners = false): void {
 		if (isHostContextRequest(err) || isAdoptionControl(err)) throw err;
 		if (isSuspenseException(err)) {
 			if (state.propagateSuspense) throw err;
+			resetUseCounts(readsBefore, waitsBefore);
 			handleSuspense(state, err.thenable, b);
 		} else {
 			if (state.tryBlock) {

@@ -1374,6 +1374,7 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			details: Record<string, Promise<string> | undefined>,
 			restError?: Error,
 			lateError?: Error,
+			area?: () => Promise<string>[],
 		) {
 			const api = { fail() {}, remove() {}, before(_: number) {}, after(_: number) {} };
 			const onCommit = vi.fn();
@@ -1389,6 +1390,7 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 					lateError,
 					ownPending,
 					details,
+					area,
 					onCommit,
 				}),
 			);
@@ -1672,6 +1674,64 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 				}
 			},
 		);
+
+		it('waits for the next promise of a @catch in which another area loads', async () => {
+			const requests = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const ofArea = Promise.withResolvers<string>();
+			let answered = 0;
+			const page = await mountBetweenSections(
+				false,
+				{
+					get 'cleanup-boom'() {
+						if (answered < 2) throw requests[answered].promise;
+						return undefined;
+					},
+				},
+				undefined,
+				undefined,
+				() => [ofArea.promise],
+			);
+			try {
+				await act(() => page.api.remove());
+				for (const { resolve } of requests) {
+					expect(page.between()).toBe('removed');
+					answered++;
+					await act(() => resolve());
+				}
+				expect(page.between()).toBe('loadingcleanup-boom at once');
+				await act(() => ofArea.resolve('area'));
+				expect(page.between()).toBe('areacleanup-boom at once');
+			} finally {
+				page.root.unmount();
+			}
+		});
+
+		it('waits for the next step of a @catch in which another area needs less than before', async () => {
+			const first = Promise.withResolvers<string>();
+			const second = Promise.withResolvers<string>();
+			const ofArea = Promise.withResolvers<string>();
+			const ready = ['a', 'b', 'c'].map((value) =>
+				Object.assign(Promise.resolve(value), { status: 'fulfilled', value }),
+			);
+			let steps = 0;
+			const page = await mountBetweenSections(
+				false,
+				{ 'cleanup-boom': first.promise, first: second.promise },
+				undefined,
+				undefined,
+				() => (steps === 0 ? [...ready, ofArea.promise] : [ofArea.promise]),
+			);
+			try {
+				await act(() => page.api.remove());
+				steps++;
+				await act(() => first.resolve('first'));
+				expect(page.between()).toBe('removed');
+				await act(() => second.resolve('second'));
+				expect(page.between()).toBe('loadingcleanup-boom first second');
+			} finally {
+				page.root.unmount();
+			}
+		});
 
 		it('shows no message of a cleanup after a reset', async () => {
 			const details = Promise.withResolvers<string>();
