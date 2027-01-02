@@ -547,7 +547,12 @@ export function preserveRootCreatedDom(block: Block): void {
 	}
 }
 
-export function suspendRootRender(block: Block, suspension: SuspenseException): boolean {
+/** `mode` is that of the render that suspended. `block` can be one around it that didn't render now. */
+export function suspendRootRender(
+	block: Block,
+	suspension: SuspenseException,
+	mode: Block['currentRenderMode'],
+): boolean {
 	const owner = block.idState.renderOwner;
 	if (owner === undefined || owner.disposed) return false;
 	const transaction = owner.transaction;
@@ -559,7 +564,7 @@ export function suspendRootRender(block: Block, suspension: SuspenseException): 
 	const spawning = block.currentRenderDeferred ? owner.wakeable : null;
 	// A transition render holds its batches at the root; the origin's end drops it.
 	if (
-		block.currentRenderMode === 'transition' &&
+		mode === 'transition' &&
 		(transaction.batches !== null || (transaction.rootRequest && owner.requestBatch !== null))
 	)
 		(transaction.holders ??= []).push(owner);
@@ -598,7 +603,7 @@ export function suspendRootRender(block: Block, suspension: SuspenseException): 
 		// Only the data of a held transition ends its wait, but urgent updates may still
 		// wait where they did.
 		waiting:
-			block.currentRenderMode === 'transition'
+			mode === 'transition'
 				? (missed?.waiting ?? [])
 				: suspension.blocks.map((from) => {
 						// A Block that this attempt created is gone: the mounted one above

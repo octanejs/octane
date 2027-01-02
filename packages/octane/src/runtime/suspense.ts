@@ -4296,7 +4296,7 @@ export function handleRenderError(block: Block, err: any, mode = block.currentRe
 			external(err.thenable);
 			return;
 		}
-		if (suspendRootRender(block, err)) return;
+		if (suspendRootRender(block, err, mode)) return;
 		throw err;
 	}
 	if (CATCH_ARM_ENABLED) {
