@@ -1410,7 +1410,8 @@ export function createStore(
 	}
 
 	/** The edits to apply to a read's value, in submission order. */
-	const editsOf = ({ lacks }: Entry) => (lacks ? [...lacks, ...operations] : operations);
+	const editsOf = ({ lacks }: Entry) =>
+		lacks?.length ? [...lacks, ...operations].sort((a, b) => a.madeSeq - b.madeSeq) : operations;
 
 	function shows(operation: Operation, entry: Entry): boolean {
 		if (operation.status !== 'confirmed') return true;

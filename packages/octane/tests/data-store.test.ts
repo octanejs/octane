@@ -1797,6 +1797,19 @@ describe('octane/data store', () => {
 			},
 		);
 
+		it('shows the last of two edits in an early list, although the first has no answer', async () => {
+			const { server, loads, store, overdue, todosAs } = slowReads();
+			const list = todosAs('list');
+			await overdue(list);
+			server.refusal = Promise.reject(new TypeError('Failed to fetch'));
+			await expect(store.write(renameTodo, { id: 'a', title: 'first' })).rejects.toThrow();
+			server.refusal = undefined;
+			await store.write(renameTodo, { id: 'a', title: 'last' });
+			expect(loads).toHaveLength(2);
+			await loads[1]!.reply();
+			expect(list.getSnapshot()).toMatchObject({ value: server.rows, stale: true });
+		});
+
 		it('keeps a record that no longer matches off a view once no other view holds it', async () => {
 			const { clock, server, loads, store, todosAs } = slowReads();
 			const all = store.read({ ...todoPages, fresh: Infinity, keep: 100 }, { limit: 10 });
