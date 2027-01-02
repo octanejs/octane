@@ -514,7 +514,6 @@ export function transitionBatchReady(
 	for (const wait of TRANSITION_WAITS ?? [])
 		if (
 			wait.phase === WAITS &&
-			wait.folded &&
 			wait.owner === owner &&
 			rootTransitionBatch(wait.batch) === batch
 		)
@@ -744,8 +743,7 @@ function setWaitPhase(wait: TransitionWait, phase: TransitionWait['phase']): voi
 	const { batch, owner } = wait;
 	const pends = +(phase !== RENDERS) - +(wait.phase !== RENDERS);
 	batch.pendingHolds = (batch.pendingHolds ?? 0) + pends;
-	if (wait.folded)
-		rootTransitionBatch(batch).suspended += +(phase === WAITS) - +(wait.phase === WAITS);
+	rootTransitionBatch(batch).suspended += +(phase === WAITS) - +(wait.phase === WAITS);
 	if (wait.stops.has(owner)) tickTransitionCount(pends);
 	wait.phase = phase;
 }
@@ -964,7 +962,9 @@ export function retryHeldRoot(owner: RootRenderOwner): void {
 export function settleTurns(): void {
 	for (const wait of TRANSITION_WAITS ?? []) {
 		if (wait.phase === WAITS || wait.turn) continue;
-		if (isOwnerPaused(wait.owner)) {
+		const group = rootTransitionBatch(wait.batch);
+		// A slice, in this root or another, left some of its renders for the next task.
+		if (batchTouchesPaused(group) || batchHasPendingBlock(group)) {
 			scheduleTransitionTask();
 			continue;
 		}
@@ -975,7 +975,7 @@ export function settleTurns(): void {
 			continue;
 		}
 		TRANSITION_WAITS!.delete(wait);
-		finishTransitionHookBatch(rootTransitionBatch(wait.batch));
+		finishTransitionHookBatch(group);
 	}
 }
 
@@ -2220,8 +2220,7 @@ function parkPausedTransition(paused: PausedTransition): void {
 	scheduleTransitionTask();
 }
 
-function batchTouchesPaused(batch: TransitionActionBatch, owner: RootRenderOwner): boolean {
-	if (batchTouchesOwner(batch, owner)) return true;
+function batchTouchesPaused(batch: TransitionActionBatch): boolean {
 	if (PAUSED_TRANSITIONS !== null) {
 		for (const pausedOwner of PAUSED_TRANSITIONS.keys()) {
 			if (batchTouchesOwner(batch, pausedOwner)) return true;
@@ -2277,7 +2276,11 @@ function deferUnreadQueueToTask(fromIndex: number, owner: RootRenderOwner): Bloc
 	for (let k = 0; k < ARMED_TRANSITION_FALLS.length; k += 2) {
 		const batch = ARMED_TRANSITION_FALLS[k] as TransitionActionBatch;
 		const submit = ARMED_TRANSITION_FALLS[k + 1] as SubmitDispatchRec | null | undefined;
-		if (!batchTouchesPaused(batch, owner) && batchHasPendingBlock(batch)) {
+		if (
+			!batchTouchesOwner(batch, owner) &&
+			!batchTouchesPaused(batch) &&
+			batchHasPendingBlock(batch)
+		) {
 			// This batch belongs to a non-paused root whose blocks were just deferred
 			// back to TRANSITION_QUEUE without rendering. Restore its pending flag so
 			// an urgent render on that root does not prematurely commit isPending=false.
