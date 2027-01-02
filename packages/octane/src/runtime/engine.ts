@@ -1609,8 +1609,11 @@ export function commitRootRenders(): void {
 				if (transaction.rootRequest && !TRANSITION_SUSPENSE_DRIVER?.waitsAt(owner)) {
 					owner.wakeable = null;
 					owner.generation++;
-					// A later request no longer supersedes this one's transition.
-					owner.requestBatch = null;
+					// A later request no longer supersedes this one's transition. After an urgent
+					// one, that of a transition is still to come.
+					if (owner.requestBatch !== null && owner.current?.currentRenderMode === 'urgent')
+						retryRootRequest(owner, owner.generation);
+					else owner.requestBatch = null;
 				}
 				if (
 					owner.wakeable === null &&
@@ -3076,10 +3079,16 @@ function drainQueue(): { err: any } | null {
 				SCHEDULED_VISIBILITY_DRIVER!.visible!(visibleTry, block);
 			} else if (owner !== undefined && owner.current === block && owner.request !== null) {
 				const request = owner.request;
+				// Another root of its transition can have stopped since it was scheduled.
+				const waits =
+					TRANSITION_ROOT_DRIVER && wasTransition && TRANSITION_ROOT_DRIVER.requestWaits(owner);
 				owner.request = null;
-				const mode = block.pendingMode ?? 'urgent';
-				block.pendingMode = null;
-				request(mode);
+				if (waits) render(block);
+				else {
+					const mode = block.pendingMode ?? 'urgent';
+					block.pendingMode = null;
+					request(mode);
+				}
 			} else render(block);
 		} catch (err) {
 			if (TRANSITION_ROOT_DRIVER && sliceArmed) truncateSliceUnwind(0, err);
@@ -6864,7 +6873,8 @@ export function makeRoot(
 				ACTIVE_SUBMIT_DISPATCH.updates++;
 			if (CLIENT_CACHE_DRIVER) CLIENT_CACHE_DRIVER.schedule(renderOwner);
 			renderOwner.retryKey = null;
-			renderOwner.request = null;
+			if (!TRANSITION_ROOT_DRIVER || !TRANSITION_ROOT_DRIVER.requestWaits(renderOwner))
+				renderOwner.request = null;
 			if (renderOwner.transaction?.aborted === true) renderOwner.transaction = null;
 			renderOwner.retry = (deferred) =>
 				renderResolved(body, props, nextKey, deferred ? 'transition' : undefined, deferred);

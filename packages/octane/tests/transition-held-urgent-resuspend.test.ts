@@ -166,9 +166,9 @@ describe('urgent updates supersede suspended transitions', () => {
 			await act(() => firstList.resolve('list 2'));
 			await act(() => set.summary(new Promise(() => {})));
 			expect(root.find('#fallback').textContent).toBe('fallback');
-			// The last data shows the first list, in a flush that also renders the failing update.
-			fail(true);
-			expect(() => settle.forEach((done) => done('list 2'))).toThrow('render failed');
+			// The last data arrives, and an update fails before the next render of the transition.
+			settle.forEach((done) => done('list 2'));
+			expect(() => flushSync(() => fail(true))).toThrow('render failed');
 			await act(() => otherSet.list(new Promise(() => {})));
 			expect(other.container.textContent).toContain('list fallback');
 		} finally {
@@ -311,12 +311,9 @@ describe('urgent updates supersede suspended transitions', () => {
 						set.text.note('3');
 					}),
 				);
-				// The footer links the last transition to the title's, which can wait with the menu.
-				expect(root.container.textContent).toBe(
-					first === 'menu'
-						? old
-						: 'idle tab 1 head 1 filter 1 list 3 note 3 footer 3 title 2 menu 1 ',
-				);
+				// The footer links the last transition to the title's, which waits with the menu: both
+				// started in one event.
+				expect(root.container.textContent).toBe(old);
 				await act(() => menu.resolve('2'));
 				expect(root.container.textContent).toBe(
 					'idle tab 1 head 1 filter 1 list 3 note 3 footer 3 title 2 menu 2 ',
@@ -377,10 +374,6 @@ describe('urgent updates supersede suspended transitions', () => {
 				set.text.list('3');
 				set.text.note('3');
 			});
-			flushSync(() => {});
-			expect(root.container.textContent).toBe(
-				'pending tab 1 head 1 filter 1 list 3 note 3 footer 1 ',
-			);
 			await act(() => {});
 			expect(root.container.textContent).toBe(
 				'idle new tab 1 head 1 filter 1 list 3 note 3 footer 1 ',

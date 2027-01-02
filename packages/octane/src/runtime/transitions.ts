@@ -835,6 +835,15 @@ export function fallbackStop(stop: TrySlot): void {
 function endWait(wait: TransitionWait): void {
 	setWaitPhase(wait, RENDERS);
 	TRANSITION_WAITS!.delete(wait);
+	for (const stop of wait.stops.keys()) leaveStop(wait, stop);
+}
+
+/** `wait` no longer needs `stop`. A boundary that nothing else waits for holds nothing any more. */
+function leaveStop(wait: TransitionWait, stop: TrySlot | RootRenderOwner): void {
+	wait.stops.delete(stop);
+	if (stop === wait.owner || (stop as TrySlot).hiddenDom !== null || waitsAt(stop)) return;
+	SCHEDULED_VISIBILITY_DRIVER?.release?.(stop as TrySlot);
+	(stop as TrySlot).pendingThenable = null;
 }
 
 /**
@@ -938,15 +947,7 @@ export function settleTurns(): void {
 			continue;
 		}
 		setWaitPhase(wait, RENDERS);
-		for (const [stop, wakeable] of wait.stops) {
-			if (wakeable === undefined) continue;
-			wait.stops.delete(stop);
-			// A boundary that this render no longer reached holds nothing any more.
-			if (stop !== wait.owner && (stop as TrySlot).hiddenDom === null && !waitsAt(stop)) {
-				SCHEDULED_VISIBILITY_DRIVER?.release?.(stop as TrySlot);
-				(stop as TrySlot).pendingThenable = null;
-			}
-		}
+		for (const [stop, wakeable] of wait.stops) if (wakeable !== undefined) leaveStop(wait, stop);
 		if (wait.stops.size !== 0) {
 			setWaitPhase(wait, FALLBACK);
 			continue;
@@ -1462,7 +1463,8 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
 	if (owner.current !== null) SLICE_STARTS?.delete(owner.current);
 	const previous = rootRequestBatch(owner);
 	const batch = render && isTransitionUpdateContext() ? transitionActionBatchForUpdate() : null;
-	owner.requestBatch = batch;
+	// The first render of a root is synchronous.
+	owner.requestBatch = owner.current === null ? null : batch;
 	if (batch !== null && owner.current !== null) {
 		noteTransitionBlock(joinTransition(batch, owner), owner.current);
 		(batch.updates ??= []).push(null, owner.current);
@@ -1474,12 +1476,17 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
 }
 
 /**
- * Whether the owner's latest request can't render yet, like the other updates of its transition.
- * The transition then renders it with them (scheduleTransitionBatch).
+ * Whether the owner's latest request can't render yet: its transition renders it together with its
+ * other updates (scheduleTransitionBatch), and after an earlier urgent request (commitRootRenders).
  */
 export function requestWaits(owner: RootRenderOwner): boolean {
-	const batch = owner.current === null ? null : rootRequestBatch(owner);
-	return batch !== null && !transitionBatchReady(batch);
+	const batch = rootRequestBatch(owner);
+	if (batch === null) return false;
+	const root = owner.current!;
+	return (
+		!transitionBatchReady(batch) ||
+		(owner.request !== null && root.pending && root.pendingMode !== 'transition')
+	);
 }
 
 function releaseRequestHolds(owner: RootRenderOwner, batch: TransitionActionBatch): void {
