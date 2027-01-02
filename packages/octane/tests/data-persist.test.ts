@@ -3343,6 +3343,28 @@ describe('octane/data persistent cache', () => {
 			await next.dispose();
 		});
 
+		it('resumes a feed after the cursor of a tab that saves while this one starts', async () => {
+			const { storage, marks } = await filled();
+			const [ahead, behind] = [open(storage), open(storage)];
+			ahead.keepCursor('changes', '10');
+			await saved();
+			const slow: PersistentStorage = {
+				...storage,
+				async index(partition) {
+					if (partition !== marks) {
+						// The events after '7' can have changed this value.
+						behind.mark('a', tagged('a'));
+						behind.keepCursor('changes', '7');
+						await saved();
+					}
+					return storage.index(partition);
+				},
+			};
+			const next = open(slow);
+			expect(await next.cursor('changes')).toBe('7');
+			for (const store of [ahead, behind, next]) await store.dispose();
+		});
+
 		it.each([
 			['marks alone', (marks: unknown): unknown => marks, null],
 			['marks and cursors', (marks: unknown) => ({ marks, cursors: [['changes', '5']] }), '5'],
@@ -3385,6 +3407,32 @@ describe('octane/data persistent cache', () => {
 			await store.forget('a');
 			await saved();
 			expect(await marked()).toBe(false);
+			await store.dispose();
+		});
+
+		it('keeps the mark of a read it forgets until the value is deleted', async () => {
+			const { storage, marks } = await filled();
+			const values = listPartitions(storage)[0]!;
+			let failing = true;
+			const store = open({
+				...storage,
+				commit: (partition, put, remove) =>
+					failing && partition === values
+						? Promise.reject(new Error('unavailable'))
+						: storage.commit(partition, put, remove),
+			});
+			store.invalidated([readMark('a')]);
+			await saved();
+			await expect(store.forget('a')).rejects.toThrow('unavailable');
+			await saved();
+			expect(await stale(storage)).toEqual(['a']);
+
+			failing = false;
+			store.invalidated(['none']);
+			await saved();
+			expect(await storage.index(values)).toHaveLength(tags.length - 1);
+			const kept = await opened(storage, marks, marks);
+			expect(kept.marks.map(([tag]: [string]) => tag)).toEqual(['none']);
 			await store.dispose();
 		});
 

@@ -464,6 +464,9 @@ export function createPersistence(
 		]);
 		// After the marks: one for a single read is dropped if its value isn't listed.
 		const index = await storage.index(partition);
+		// After the list: a tab that is behind can save an older value, and then its cursor.
+		const last = await storage.get(marksPartition, marksPartition);
+		if (last !== undefined) await mergeMarks(marksPartition, last);
 		budget =
 			typeof setting === 'number' ? setting : (setting === 'auto' ? autoBudget : setting)(hints!);
 		// Keys saved while the index loaded are newer than what it lists.
@@ -477,9 +480,11 @@ export function createPersistence(
 		cleared = true;
 	});
 
-	/** Merge the marks that the stores of this partition have saved, and take the last save's cursors. */
+	/** Merge the marks that each store of this partition has saved. */
 	async function readMarks(tries = 3): Promise<void> {
-		const unread = (await storage.index(marksPartition)).filter(({ key }) => !merged.has(key));
+		const unread = (await storage.index(marksPartition)).filter(
+			({ key }) => key !== marksPartition && !merged.has(key),
+		);
 		let replaced = false;
 		await Promise.all(
 			unread.map(async ({ key: name, savedAt }) => {
@@ -487,34 +492,35 @@ export function createPersistence(
 				const saved = await storage.get(marksPartition, name);
 				// A store saved again since the list was made. Its new record is not on it. One that
 				// never stops saving must not keep this one from starting.
-				if (saved === undefined && tries > 1) {
-					replaced = true;
-					return;
-				}
-				try {
-					const record = devalue.parse(await cipher.open(saved ?? '', name));
-					// Saved before cursors were, the record is the marks alone.
-					const [savedMarks, savedCursors] = Array.isArray(record)
-						? [record, []]
-						: [record.marks, record.cursors];
-					// Seed the logical clock before applying invalidations queued during startup.
-					for (const [tag, at] of savedMarks) {
-						marks.set(tag, Math.max(marks.get(tag) ?? 0, at));
-						markTime = Math.max(markTime, at);
-					}
-					// Not the furthest cursor: a tab behind it can have saved a value without the events between.
-					if (name === marksPartition)
-						for (const [key, cursor] of savedCursors)
-							if (!cursors.has(key)) cursors.set(key, cursor);
-				} catch {
-					// What it marked is unknown, so every value counts as marked. The next save deletes it.
-					markTime = Math.max(markTime, savedAt, hostDateNow()) + 1;
-					marks.set(null, markTime);
-					marksChanged = true;
-				}
+				if (saved === undefined && tries > 1) replaced = true;
+				else await mergeMarks(name, saved, savedAt);
 			}),
 		);
 		if (replaced) await readMarks(tries - 1);
+	}
+
+	/** Merge one record of marks, and the last save's cursors from the record that every save replaces. */
+	async function mergeMarks(name: string, saved = '', savedAt = 0): Promise<void> {
+		try {
+			const record = devalue.parse(await cipher.open(saved, name));
+			// Saved before cursors were, the record is the marks alone.
+			const [savedMarks, savedCursors] = Array.isArray(record)
+				? [record, []]
+				: [record.marks, record.cursors];
+			// Seed the logical clock before applying invalidations queued during startup.
+			for (const [tag, at] of savedMarks) {
+				marks.set(tag, Math.max(marks.get(tag) ?? 0, at));
+				markTime = Math.max(markTime, at);
+			}
+			// Not the furthest cursor: a tab behind it can have saved a value without the events between.
+			if (name === marksPartition)
+				for (const [key, cursor] of savedCursors) if (!cursors.has(key)) cursors.set(key, cursor);
+		} catch {
+			// What it marked is unknown, so every value counts as marked. The next save deletes it.
+			markTime = Math.max(markTime, savedAt, hostDateNow()) + 1;
+			marks.set(null, markTime);
+			marksChanged = true;
+		}
 	}
 
 	function nameOf(key: string): Promise<string> {
@@ -695,7 +701,6 @@ export function createPersistence(
 					return { meta, value };
 				}),
 			);
-			merged.delete(marksPartition);
 			try {
 				await storage.commit(marksPartition, put, [...merged]);
 				merged = new Set([own]);
@@ -871,12 +876,14 @@ export function createPersistence(
 				metas.delete(name);
 				prepared.delete(name);
 				touched.delete(name);
+				// If this fails, the next save deletes the value, and only then its mark.
+				removed.add(name);
+				await storage.commit(partition, [], [name]);
 				removed.delete(name);
 				if (marks.delete(readMark(key))) {
 					marksChanged = true;
 					schedule();
 				}
-				await storage.commit(partition, [], [name]);
 			});
 			writing = forgetting.catch(() => {});
 			return forgetting;
