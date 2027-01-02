@@ -377,8 +377,12 @@ export interface StoreInternals {
 	onSeed(notify: (entry: Entry, wireKey: string) => void): void;
 	/** The entry a reply for this wire key belongs to. */
 	wireEntry(key: string): Entry | undefined;
+	/** Reserve the next place among the writes for one another tab sent, before its input validates. */
+	place(): number;
 	/** Show a write another tab sent, without sending it. */
 	follow(operation: Operation): void;
+	/** Mark a write another tab sent as uncertain. */
+	lose(operation: Operation): void;
 	operation(id: string): Operation | undefined;
 	/** The writes shown here that are not confirmed. */
 	outstanding(): Operation[];
@@ -664,7 +668,9 @@ export interface Operation {
 	sentAt: number | undefined;
 	/** At confirmation a refreshed read already held a newer copy. */
 	overtaken?: boolean;
-	/** A later write to the record, confirmed while this one had no answer. */
+	/** Whether it has left its tab. */
+	out?: boolean;
+	/** A later write to the record, confirmed before this one had an answer. Counts once the answer is lost. */
 	passedBy?: Operation;
 	/** Reads that show the edit, with the copy it replaced. Once confirmed, until a load settles them. */
 	readonly undecided: Map<Entry, ConfirmedCopy>;
@@ -1423,7 +1429,7 @@ export function createStore(
 
 	function shows(operation: Operation, entry: Entry): boolean {
 		const { passedBy, write, entityId } = operation;
-		if (passedBy) {
+		if (passedBy && operation.status !== 'pending') {
 			// At most below the later write, and not over the record in that one's reply.
 			if (!shows(passedBy, entry)) return false;
 			const { entity, kind } = write.effect!;
@@ -4184,6 +4190,35 @@ export function createStore(
 		}
 	}
 
+	/** Whether `operation` was sent before `later`, a write to the same record. */
+	function precedes(operation: Operation, later: Operation): boolean {
+		const { effect } = operation.write;
+		if (
+			operation.entityId !== later.entityId ||
+			!effect ||
+			effect.entity.name !== later.write.effect?.entity.name
+		)
+			return false;
+		// Only their places order writes from before a restart.
+		return operation.place < 0 || later.place < 0
+			? operation.place < later.place
+			: !!operation.out && operation.madeSeq < later.madeSeq;
+	}
+
+	function pass(operation: Operation, later: Operation): void {
+		operation.passedBy = later;
+		const { id, raw, write } = operation;
+		// A restart must not bring the edit back. A list saved without a new record needs its draft.
+		if (durable.has(write) && write.effect!.kind !== 'create')
+			void persisted!.journal({ id, name: write.name, raw, passed: true });
+	}
+
+	/** The write's answer is lost. */
+	function lose(operation: Operation): void {
+		operation.status = 'uncertain';
+		if (operation.passedBy) touchEdit(operation);
+	}
+
 	/** A confirmed write refreshes the reads it returned and marks the rest it affects stale. */
 	function confirm(operation: Operation, reply?: DataReply & { ok: true }, output?: unknown): void {
 		const { write } = operation;
@@ -4194,27 +4229,15 @@ export function createStore(
 				assignId(operation, write.serverId(output));
 			}
 		}
+		// It had its answer, so the other write didn't pass it.
+		if (operation.status === 'pending') operation.passedBy = undefined;
 		operation.status = 'confirmed';
 		operation.settledSeq = ++sequence;
 		if (process.env.NODE_ENV !== 'production') trace.settle(store, operation, true, output);
 		operation.gate?.resolve();
-		// One still on its way, such as another tab's, may reach the server after this one.
-		for (const other of operations) {
-			const { id, raw, write: earlier } = other;
-			if (
-				other.status !== 'uncertain' ||
-				other.passedBy ||
-				other.place >= operation.place ||
-				other.entityId !== operation.entityId ||
-				!earlier.effect ||
-				earlier.effect.entity.name !== write.effect?.entity.name
-			)
-				continue;
-			other.passedBy = operation;
-			// A restart must not bring the edit back. A list saved without a new record needs its draft.
-			if (durable.has(earlier) && earlier.effect.kind !== 'create')
-				void persisted!.journal({ id, name: earlier.name, raw, passed: true });
-		}
+		for (const other of operations)
+			if (other.status !== 'confirmed' && !other.passedBy && precedes(other, operation))
+				pass(other, operation);
 		// Views take a removal or a returned record into the shared table, so they need no reload.
 		// A reply that could not be read carries no record, and its views reload.
 		const reload = new Set<Entry>();
@@ -4719,6 +4742,7 @@ export function createStore(
 		let attempt: AbortSignal | undefined;
 		const deliver = () => {
 			operation.madeSeq = ++sequence;
+			operation.out = true;
 			const own = tagsFor(write.invalidates, operation.input);
 			const tags = writeTags(write, own);
 			const refresh: { name: string; input: unknown }[] = [];
@@ -4825,7 +4849,7 @@ export function createStore(
 					operation.gate?.reject(new DependencyError());
 					throw error;
 				}
-				operation.status = 'uncertain';
+				lose(operation);
 				const receipt = operation.peerReceipt;
 				if (receipt) settleOperation(operation, receipt.confirmed, receipt.value);
 				else if (scope?.aborted) missedReceipt(operation);
@@ -5619,9 +5643,12 @@ export function createStore(
 			seededHere = notify;
 		},
 		wireEntry,
+		place: () => ++places,
 		follow(operation) {
-			operation.place = ++places;
-			operations.push(operation);
+			operation.out = true;
+			// This tab may have submitted others while the input was validated.
+			const next = operations.findIndex(({ place }) => place > operation.place);
+			operations.splice(next < 0 ? operations.length : next, 0, operation);
 			if (operation.status === 'uncertain') missedReceipt(operation);
 			const { effect } = operation.write;
 			// Edits here to another tab's new record wait for its outcome, as they would there.
@@ -5629,6 +5656,7 @@ export function createStore(
 				hold(operation, recordKey(effect.entity, operation.entityId), NEVER);
 			touchEdit(operation);
 		},
+		lose,
 		operation: (id) => operations.find((item) => item.id === id),
 		outstanding: () => operations.filter(({ status }) => status !== 'confirmed'),
 		sequence: () => ++sequence,

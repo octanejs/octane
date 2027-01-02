@@ -1892,7 +1892,7 @@ describe('octane/data store', () => {
 			await vi.waitFor(() => expect(loads).toHaveLength(1));
 			await overdue(list);
 			await Promise.all([
-				store.write(addTodo, { title: 'a1' }),
+				store.write(addTodo, { title: 'first' }),
 				store.write(addNumbered, { title: 'second' }),
 			]);
 			expect(loads).toHaveLength(2);
@@ -1966,6 +1966,48 @@ describe('octane/data store', () => {
 			await vi.waitFor(() => expect(asked).toContain('receipt'));
 			await vi.waitFor(() => expect(after.list.getSnapshot().value).toEqual([row]));
 			expect(row.title).toBe('last');
+		});
+
+		it('shows a record that I removed and added again after a restart, although the removal still had no answer', async () => {
+			const restore = write({
+				name: 'todos.restore',
+				input: Todo.one,
+				output: Todo.one,
+				creates: Todo,
+				draft: (input) => input,
+				serverId: (row) => row.id,
+			});
+			const { journal, ...options } = durable(memoryStorage());
+			const persist = { ...options, journal: { ...journal!, writes: [removeTodo] } };
+			const row = { id: 'a', title: 'a', done: false };
+			const sent: string[] = [];
+			const start = (answered: string[]) => {
+				const store = createDataStore({
+					persist,
+					transport: ({ name }) => {
+						sent.push(name);
+						return answered.includes(name)
+							? Promise.resolve({ ok: true, value: name === restore.name ? row : [row] })
+							: new Promise(() => {});
+					},
+				});
+				onTestFinished(() => void store.dispose());
+				const list = store.read({ ...todos, fresh: Infinity, persist: true });
+				list.subscribe(() => {});
+				return { store, value: () => list.getSnapshot().value };
+			};
+			const before = start([todos.name, restore.name]);
+			await vi.waitFor(() => expect(before.value()).toEqual([row]));
+			before.store.write(removeTodo, { id: 'a' }).catch(() => {});
+			expect(before.value()).toEqual([]);
+			await vi.waitFor(() => expect(sent).toContain(removeTodo.name));
+			await before.store.write(restore, row);
+			await before.store.dispose();
+
+			const after = start([]);
+			await vi.waitFor(() => expect(after.value()).toEqual([row]));
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(after.value()).toEqual([row]);
 		});
 
 		it('keeps a record that no longer matches off a view once no other view holds it', async () => {

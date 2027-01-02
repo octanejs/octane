@@ -1216,33 +1216,43 @@ describe('octane/data views', () => {
 		expect(shown).toEqual(['Book 01', 'Mine']);
 	});
 
-	it('shows a record that I removed and added again, although the removal has no answer', async () => {
-		const restore = write({
-			name: 'books.restore',
-			input: schema<BookRow>(isBook),
-			output: schema<BookRow>(isBook),
-			creates: Book,
-			draft: (input) => input,
-			serverId: (book) => book.id,
-			record: (book) => book,
-		});
-		const server = libraryServer(2);
-		const store = createDataStore({
-			transport: async (request, signal) => {
-				if (request.kind === 'read') return server.transport(request, signal);
-				if (request.name === remove.name) throw new TypeError('Failed to fetch');
-				return { ok: true, value: request.input };
-			},
-		});
-		const list = store.read({ ...library, fresh: Infinity });
-		await ready(list);
-		const error = await store.write(remove, { id: 'b0' }).catch((error) => error);
-		expect(titles(list)).toEqual(['Book 01']);
-		await store.write(restore, { ...server.books.get('b0')! });
-		expect(titles(list)).toEqual(['Book 00', 'Book 01']);
-		store.settle(error.operationId, true);
-		expect(titles(list)).toEqual(['Book 00', 'Book 01']);
-	});
+	it.each(['before', 'after'])(
+		'shows a record that I removed and added again, although the removal loses its answer %s that is saved',
+		async (when) => {
+			const restore = write({
+				name: 'books.restore',
+				input: schema<BookRow>(isBook),
+				output: schema<BookRow>(isBook),
+				creates: Book,
+				draft: (input) => input,
+				serverId: (book) => book.id,
+				record: (book) => book,
+			});
+			const server = libraryServer(2);
+			const answer = Promise.withResolvers<never>();
+			const store = createDataStore({
+				transport: async (request, signal) => {
+					if (request.kind === 'read') return server.transport(request, signal);
+					if (request.name === remove.name) return answer.promise;
+					return { ok: true, value: request.input };
+				},
+			});
+			const list = store.read({ ...library, fresh: Infinity });
+			await ready(list);
+			const removal = store.write(remove, { id: 'b0' }).catch((error) => error);
+			expect(titles(list)).toEqual(['Book 01']);
+			const lose = () => {
+				answer.reject(new TypeError('Failed to fetch'));
+				return removal;
+			};
+			if (when === 'before') await lose();
+			await store.write(restore, { ...server.books.get('b0')! });
+			const { operationId } = await lose();
+			expect(titles(list)).toEqual(['Book 00', 'Book 01']);
+			store.settle(operationId, true);
+			expect(titles(list)).toEqual(['Book 00', 'Book 01']);
+		},
+	);
 
 	it('keeps an edit on screen when an earlier write is settled with the row from before it', async () => {
 		const { server, store, shown, answer, handled } = await answering();
