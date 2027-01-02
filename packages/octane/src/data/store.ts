@@ -674,7 +674,7 @@ export interface Operation {
 	overtaken?: boolean;
 	/** Whether it has left its tab. */
 	out?: boolean;
-	/** A later write to the record, confirmed before this one had an answer. Counts once the answer is lost. */
+	/** A later confirmed write to the record. Doesn't count while this one still waits for its answer. */
 	passedBy?: Operation | undefined;
 	/** Reads that show the edit, with the copy it replaced. Once confirmed, until a load settles them. */
 	readonly undecided: Map<Entry, ConfirmedCopy>;
@@ -4234,9 +4234,9 @@ export function createStore(
 
 	function pass(operation: Operation, later: Operation): void {
 		operation.passedBy = later;
-		const { id, raw, write } = operation;
+		const { id, raw, status, write } = operation;
 		// A restart must not bring the edit back. A list saved without a new record needs its draft.
-		if (durable.has(write) && write.effect!.kind !== 'create')
+		if (status !== 'confirmed' && durable.has(write) && write.effect!.kind !== 'create')
 			void persisted!.journal({ id, name: write.name, raw, passed: true });
 	}
 
@@ -4262,8 +4262,14 @@ export function createStore(
 		operation.settledSeq = ++sequence;
 		if (process.env.NODE_ENV !== 'production') trace.settle(store, operation, true, output);
 		operation.gate?.resolve();
+		// A removal also ends what was confirmed before it, such as the record's create.
+		const removal = write.effect?.kind === 'remove';
 		for (const other of operations)
-			if (other.status !== 'confirmed' && !other.passedBy && precedes(other, operation))
+			if (
+				(removal || other.status !== 'confirmed') &&
+				!other.passedBy &&
+				precedes(other, operation)
+			)
 				pass(other, operation);
 		// Views take a removal or a returned record into the shared table, so they need no reload.
 		// A reply that could not be read carries no record, and its views reload.
