@@ -664,6 +664,8 @@ export interface Operation {
 	readonly undecided: Map<Entry, ConfirmedCopy>;
 	/** Store sequence when the write was confirmed; values loaded later include it. */
 	settledSeq: number;
+	/** Every read with a value has it. Only a first load that finished without it still shows it. */
+	landed?: boolean;
 	/** The record in the reply, if it had one. */
 	replied?: any;
 }
@@ -1407,23 +1409,34 @@ export function createStore(
 		);
 	}
 
+	/** Whether every value has the write, and `entry` isn't a first load that finished without it. */
+	const landed = (operation: Operation, entry: Entry) =>
+		operation.landed && !operation.undecided.has(entry);
+
 	function shows(operation: Operation, entry: Entry): boolean {
 		if (operation.status !== 'confirmed') return true;
-		if (entry.baseSeq >= operation.settledSeq) return false;
+		if (entry.baseSeq >= operation.settledSeq || landed(operation, entry)) return false;
+		const { effect } = operation.write;
+		// Somebody else has removed the created record since.
+		if (
+			effect!.kind === 'create' &&
+			removedAt(recordKey(effect!.entity, operation.entityId)) > operation.settledSeq
+		)
+			return false;
 		const decided = !missed(operation, entry);
 		// A conflicting row is shared by every view, even one loaded before the edit.
 		if (decided && operation.overtaken && entry.span) return false;
 		// A list can omit a created row without selecting its ID.
 		if (
 			decided &&
-			(operation.overtaken || operation.write.effect?.kind === 'create') &&
+			(operation.overtaken || effect!.kind === 'create') &&
 			predatesRead(operation, entry)
 		)
 			return false;
 		if (!entry.span) return true;
 		// A view reads the shared record, which may postdate the view's own load.
-		const record = records.get(operation.write.effect!.entity.name)?.get(operation.entityId);
-		if (!record) return operation.write.effect!.kind !== 'remove';
+		const record = records.get(effect!.entity.name)?.get(operation.entityId);
+		if (!record) return effect!.kind !== 'remove';
 		return record.seq < operation.settledSeq;
 	}
 
@@ -1998,8 +2011,10 @@ export function createStore(
 		const table = records.get(of.name);
 		const merged = new Map(span.rows);
 		// An edit can move a record into the span from anywhere in the table.
-		for (const { write, entityId } of operations) {
+		for (const operation of operations) {
+			const { write, entityId } = operation;
 			if (write.effect?.entity.name !== of.name || merged.has(entityId)) continue;
+			if (landed(operation, entry)) continue;
 			const record = table?.get(entityId);
 			if (record) merged.set(entityId, record.value);
 		}
@@ -2436,15 +2451,27 @@ export function createStore(
 		}, entry.read.keep);
 	}
 
+	/** Confirmed edits that every value includes, but a first load under way may not. */
+	let landing: Operation[] = [];
+
 	/** Drop confirmed edits that every remaining value already includes. */
 	function collect(): void {
+		const late = [...entries.values()].filter((entry) => !entry.hasBase && entry.busy?.late);
+		if (!late.length) landing = [];
 		operations = operations.filter((operation) => {
 			if (operation.status !== 'confirmed') return true;
-			const name = operation.write.effect!.entity.name;
-			for (const entry of entries.values()) {
-				// A load that may finish without this write shows its edit until the next one has it.
-				if (entry.busy?.late || (entry.hasBase && entry.names.has(name) && shows(operation, entry)))
-					return true;
+			const { name } = operation.write.effect!.entity;
+			for (const entry of entries.values())
+				if (entry.hasBase && entry.names.has(name) && shows(operation, entry)) return true;
+			if (
+				late.some((entry) => {
+					const names = namesOf(entry);
+					return !names.size || names.has(name);
+				})
+			) {
+				operation.landed = true;
+				operation.undecided.clear();
+				landing.push(operation);
 			}
 			return false;
 		});
@@ -2818,6 +2845,7 @@ export function createStore(
 			if (!reload) reloadAll(later);
 		}
 		streamedValues?.delete(entry);
+		const late = !entry.hasBase && entry.busy?.late;
 		// A list that is still empty keeps its value. A component may write whenever it changes.
 		if (
 			!entry.hasBase ||
@@ -2869,6 +2897,14 @@ export function createStore(
 				if (hasDemand(entry)) void load(entry);
 				touch(entry);
 			}, entry.read.expire - age);
+		}
+		// The writes that overtook this first load can be missing in it until the next one.
+		if (late) {
+			operations = [...landing, ...operations];
+			landing = [];
+			for (const operation of operations)
+				if (entry.names.has(operation.write.effect?.entity.name!))
+					operation.undecided.set(entry, confirmedCopy(entry, operation));
 		}
 		collect();
 		return refreshing ? retry || omitted : kept || (seed && omitted);
@@ -3528,11 +3564,6 @@ export function createStore(
 					// A reader told of a shared row can bring in a change, replace this load or close the read.
 					late ||= entry.busy?.late;
 					if (late) entry.stale = true;
-					// A write can have been sent before this load and still be missing in its reply.
-					if (late && first)
-						for (const operation of operations)
-							if (entry.names.has(operation.write.effect?.entity.name!))
-								operation.undecided.set(entry, confirmedCopy(entry, operation));
 					if (process.env.NODE_ENV !== 'production')
 						trace.apply(store, entry, 'load', abort.signal);
 					if (!current()) return;
@@ -5057,7 +5088,7 @@ export function createStore(
 			closing?.emit({ type: retirement ? 'retire' : 'dispose', cause });
 		// Writes waiting on a create must settle too, or they would never end.
 		for (const operation of operations) operation.gate?.reject(new DataRetiredError());
-		operations = [];
+		operations = landing = [];
 		queues.clear();
 		assigned.clear();
 		clearHostTimeout(checking);

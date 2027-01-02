@@ -1760,6 +1760,76 @@ describe('octane/data store', () => {
 			},
 		);
 
+		it.each(['first load', 'reload'])(
+			'keeps a record off an open view that somebody else removes during the late %s of another read',
+			async (kind) => {
+				const { clock, server, loads, store, todosAs } = slowReads();
+				const open = todosAs('view');
+				open.subscribe(() => {});
+				await clock.advance(0);
+				await loads[0]!.reply();
+				if (kind === 'first load') {
+					todosAs('list').subscribe(() => {});
+					await clock.advance(0);
+					await store.write(renameTodo, { id: 'c', title: 'c1' });
+					await clock.advance(2000);
+				} else {
+					const other = store.read({ ...todoPages, fresh: Infinity }, { limit: 9 });
+					other.subscribe(() => {});
+					await clock.advance(0);
+					await loads[1]!.reply();
+					void other.refresh();
+					await clock.advance(0);
+					for (const load of [2, 3]) {
+						const value = { id: 'c', title: `c${load}`, done: false };
+						server.rows = [...server.rows.slice(0, 2), value];
+						receive(store, [{ put: Todo, value }]);
+						await loads[load]!.reply();
+						if (load === 2) await clock.advance(2000);
+					}
+					expect(other.getSnapshot().stale).toBe(true);
+				}
+				await store.write(addNumbered, { title: 'd' });
+				expect(open.getSnapshot().value).toEqual(server.rows);
+				server.rows = server.rows.slice(0, 3);
+				receive(store, [{ remove: Todo, id: '7' }]);
+				expect(open.getSnapshot()).toMatchObject({ value: server.rows, stale: false });
+			},
+		);
+
+		it('keeps a record that no longer matches off a view once no other view holds it', async () => {
+			const { clock, server, loads, store, todosAs } = slowReads();
+			const all = store.read({ ...todoPages, fresh: Infinity, keep: 100 }, { limit: 10 });
+			const close = all.subscribe(() => {});
+			const unfinished = store.read(
+				view({
+					name: 'todos.unfinished',
+					of: Todo,
+					where: ({ done }) => !done,
+					order: [['title', 'asc']],
+					limit: 10,
+					fresh: Infinity,
+				}),
+			);
+			unfinished.subscribe(() => {});
+			await clock.advance(0);
+			await loads[0]!.reply();
+			await loads[1]!.reply();
+			todosAs('list').subscribe(() => {});
+			await clock.advance(0);
+			await store.write(renameTodo, { id: 'c', title: 'c1' });
+			await clock.advance(2000);
+			await store.write(addNumbered, { title: 'd' });
+			expect(unfinished.getSnapshot().value).toEqual(server.rows);
+
+			receive(store, [{ put: Todo, value: { id: '7', title: 'd', done: true } }]);
+			expect(unfinished.getSnapshot().value).toHaveLength(3);
+			close();
+			await clock.advance(100);
+			receive(store, [{ put: Todo, value: { id: 'a', title: 'a1', done: false } }]);
+			expect(unfinished.getSnapshot().value!.map(({ title }) => title)).toEqual(['a1', 'b', 'c1']);
+		});
+
 		it.each(['list', 'view'])(
 			'shows the old rows of a %s for one load after a write that only names tags',
 			async (kind) => {
