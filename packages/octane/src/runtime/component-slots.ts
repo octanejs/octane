@@ -55,6 +55,7 @@ import {
 	REF_ATTACH_DRIVER,
 	NATIVE_READ_DRIVER,
 	DEOPT_REF_DETACH,
+	CONTEXT_CATCH,
 	MEMO_BAIL,
 	installMemoBail,
 	bagRecord,
@@ -2160,7 +2161,10 @@ function settleCtxReads(block: Block): void {
  * itself never re-runs, matching React's `['App','Consumer']` (no 'Indirection').
  */
 function refreshContext(root: Block, self: boolean): void {
+	// Content that is gone now, because a reader in it failed.
+	let left: Block | null = null;
 	function visit(block: Block): void {
+		if (left !== null) return;
 		// A block whose dep maps were verified at the current context epoch holds no
 		// stale entry: its own direct read cannot have changed, and for a memo/armed
 		// block no DESCENDANT dep changed either. Non-memo intermediates carry no
@@ -2172,7 +2176,8 @@ function refreshContext(root: Block, self: boolean): void {
 			// own subtree top-down, so nested consumers below it are reached normally.
 			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 				__profileSchedule(block, 'context');
-			renderBlock(block);
+			if (CONTEXT_CATCH) left = CONTEXT_CATCH(block, root);
+			else renderBlock(block);
 		} else if ((block.body as any)?.__memo === true || block.$$implicitBail === true) {
 			// A memo'd (or implicit-bail-armed) pure indirection: its $$ctxReads is
 			// stamped, so prune to subtrees that actually hold a changed-context consumer.
@@ -2192,6 +2197,7 @@ function refreshContext(root: Block, self: boolean): void {
 			if (!verified) block.$$ctxDepsEpoch = EPOCH_CELL.value;
 			forEachSubtreeChild(block, visitScope, false);
 		}
+		if (left === block) left = null;
 	}
 	function visitScope(scope: Scope): void {
 		if (scope.block === scope) {

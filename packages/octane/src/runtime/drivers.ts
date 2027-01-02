@@ -724,6 +724,12 @@ export let MEMO_BAIL: typeof tryMemoBail | null = null;
 export function installMemoBail(bail: typeof tryMemoBail): void {
 	MEMO_BAIL = bail;
 }
+// Gives the error of a context reader below a skipped component to the @catch between
+// the two. Installed with the first @catch.
+export let CONTEXT_CATCH: ((reader: Block, skipped: Block) => Block | null) | null = null;
+export function installContextCatch(render: NonNullable<typeof CONTEXT_CATCH>): void {
+	CONTEXT_CATCH = render;
+}
 export let SIGNAL_CHILD: typeof bindImplicitSignalChild | null = null;
 // A signal binding's commit-time read can find its handle pending since render.
 // Signal bindings install the retry; other bundles report every commit error.
