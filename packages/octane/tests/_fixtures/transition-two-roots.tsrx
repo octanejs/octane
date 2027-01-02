@@ -1,5 +1,5 @@
-import { use, useState, useSyncExternalStore, useTransition } from 'octane';
-import type { WritableSignal } from 'octane/signals';
+import { use, useLayoutEffect, useState, useSyncExternalStore, useTransition } from 'octane';
+import type { SignalHandle, WritableSignal } from 'octane/signals';
 
 /** What a test uses to drive both roots. The keys are the names of the roots. */
 export interface Page {
@@ -106,4 +106,33 @@ export function StorePart(props: PartProps & { store: Store }) @{
 			<StoreText store={props.store} />
 		}
 	</section>
+}
+
+/** One root with a counter. Each count runs `effect` in a layout effect. */
+export function LayoutPart(
+	props: PartProps & { visible$: SignalHandle<boolean>; effect: () => void },
+) @{
+	const [label, setLabel] = useState('old');
+	const [count, setCount] = useState(0);
+	const [pending, start] = useTransition();
+	const visible = props.visible$.get();
+	props.page.setState[props.name] = setLabel;
+	props.page.setState.count = () => setCount((value) => value + 1);
+	props.page.start[props.name] = start;
+	useLayoutEffect(() => {
+		if (count > 0) props.effect();
+	}, [count]);
+	<main>
+		<h1>{`${label} ${count}` as string}</h1>
+		<p>{pending ? 'pending' : 'idle'}</p>
+		@try {
+			@if (visible) {
+				<Data name={props.name} label={label} page={props.page} />
+			} @else {
+				<b>{'hidden'}</b>
+			}
+		} @pending {
+			<b>{'loading'}</b>
+		}
+	</main>
 }

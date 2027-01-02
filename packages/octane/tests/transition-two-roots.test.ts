@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createRoot, startTransition, type Root } from '../src/index.js';
+import { createRoot, flushSync, startTransition, type Root } from '../src/index.js';
 import { createScope } from 'octane/signals';
 import { act } from './_helpers.js';
 import {
+	LayoutPart,
 	Part,
 	SignalPart,
 	StorePart,
@@ -151,6 +152,8 @@ describe('a transition over two roots that also changes what both read', () => {
 	it.each(WAYS)('shows a signal in both at once, with a change by %s', async (how) => {
 		const shared$ = createScope({ scopeKey: 'two-roots' }).signal$('shared', 'old signal');
 		const page = open(SignalPart, { shared$ });
+		// Both roots render in one slice.
+		page.page.work = () => {};
 		await act(() => {});
 		await act(() =>
 			page.page.start.A(() => {
@@ -200,6 +203,67 @@ describe('a transition over two roots that also changes what both read', () => {
 		await act(() => page.answer('B new'));
 		expect(page.text('A')).toBe('newest store, new, idle, data of A new, newest store');
 		expect(page.text('B')).toBe('newest store, new, idle, data of B new, newest store');
+		page.close();
+	});
+});
+
+describe('a transition that waits while something else updates its root', () => {
+	async function begin() {
+		const visible$ = createScope({ scopeKey: 'waits' }).signal$('visible', true);
+		const on = { effect: () => {} };
+		const page = open(LayoutPart, { visible$, effect: () => on.effect() });
+		await act(() => {});
+		const hide = () => visible$.set(false);
+		return { page, hide, on, count: () => page.page.setState.count('') };
+	}
+
+	it.each(['state', 'signal'])(
+		'ends when a layout effect writes a %s that ends its wait',
+		async (how) => {
+			const { page, hide, on, count } = await begin();
+			await act(() => page.page.start.A(() => page.change('A', 'state')));
+			expect(page.text('A')).toBe('old 0, pending, no data');
+			on.effect = () => (how === 'state' ? page.change('A', 'state', 'old') : hide());
+			await act(() => flushSync(count));
+			expect(page.text('A')).toBe(how === 'state' ? 'old 1, idle, no data' : 'new 1, idle, hidden');
+			page.close();
+		},
+	);
+
+	it('shows what its callback sets after it took a change back', async () => {
+		const { page, count } = await begin();
+		await act(() => {
+			count();
+			page.page.start.A(() => {
+				page.change('A', 'state');
+				page.change('A', 'state', 'old');
+				flushSync(() => {});
+				page.change('A', 'state');
+			});
+		});
+		expect(page.text('A')).toBe('old 1, pending, no data');
+		await act(() => page.answer('A new'));
+		expect(page.text('A')).toBe('new 1, idle, data of A new');
+		page.close();
+	});
+
+	it('shows what its Action sets after it took a change back', async () => {
+		const { page, count } = await begin();
+		const gate = Promise.withResolvers<void>();
+		await act(() =>
+			page.page.start.A(async () => {
+				page.change('A', 'state');
+				page.change('A', 'state', 'old');
+				await gate.promise;
+				startTransition(() => page.change('A', 'state'));
+			}),
+		);
+		await act(() => flushSync(count));
+		expect(page.text('A')).toBe('old 1, pending, no data');
+		await act(() => gate.resolve());
+		expect(page.text('A')).toBe('old 1, pending, no data');
+		await act(() => page.answer('A new'));
+		expect(page.text('A')).toBe('new 1, idle, data of A new');
 		page.close();
 	});
 });

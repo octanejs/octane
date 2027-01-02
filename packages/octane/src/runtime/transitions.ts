@@ -512,7 +512,12 @@ export function transitionBatchReady(
 	// Each root shows a transition once its own data is there. Signals are shared by every root.
 	if (owner === undefined || batch.signals) return false;
 	for (const wait of TRANSITION_WAITS ?? [])
-		if (wait.phase === WAITS && wait.owner === owner && rootTransitionBatch(wait.batch) === batch)
+		if (
+			wait.phase === WAITS &&
+			wait.folded &&
+			wait.owner === owner &&
+			rootTransitionBatch(wait.batch) === batch
+		)
 			return false;
 	return true;
 }
@@ -653,7 +658,7 @@ export function publishTransitionHookBatch(batch: TransitionActionBatch): void {
 
 /** Whether a wait, or an open Action, keeps `root` and its entangled group from ending. */
 export function waitsForGroup(root: TransitionActionBatch): boolean {
-	return root.suspended !== 0 || awaitsAction(root);
+	return root.suspended !== 0 || !!root.pendingHolds || awaitsAction(root);
 }
 
 /**
@@ -672,7 +677,9 @@ function changesState(batch: TransitionActionBatch): boolean {
 			const cell = updates[i] as QueuedCell | null;
 			if (
 				!(updates[i + 1] as Block).disposed &&
-				(cell === null || !Object.is(latestHookValue(cell, null), cell.value))
+				(cell === null ||
+					(cell.last !== null &&
+						(typeof cell.last.action === 'function' || !Object.is(cell.last.action, cell.value))))
 			)
 				return true;
 		}
@@ -739,7 +746,8 @@ function setWaitPhase(wait: TransitionWait, phase: TransitionWait['phase']): voi
 	const { batch, owner } = wait;
 	const pends = +(phase !== RENDERS) - +(wait.phase !== RENDERS);
 	batch.pendingHolds = (batch.pendingHolds ?? 0) + pends;
-	rootTransitionBatch(batch).suspended += +(phase === WAITS) - +(wait.phase === WAITS);
+	if (wait.folded)
+		rootTransitionBatch(batch).suspended += +(phase === WAITS) - +(wait.phase === WAITS);
 	if (wait.stops.has(owner)) tickTransitionCount(pends);
 	wait.phase = phase;
 }
@@ -1193,23 +1201,14 @@ export function foldTransitionUpdate(
 	return true;
 }
 
-/** The last transition of the current event that updated each root. */
-let EVENT_TRANSITIONS: Map<RootRenderOwner | undefined, TransitionActionBatch> | null = null;
-
 /**
- * An update of `batch` joined the queue of a root. As in React, the transitions of one event show
- * together there, and so do all of one hook: each of them ends in its one isPending state.
+ * An update of `batch` joined the queue of a root. As in React, all transitions of one hook show
+ * together there: each of them ends in its one isPending state.
  */
 function joinTransition(
 	batch: TransitionActionBatch,
 	owner: RootRenderOwner | undefined,
 ): TransitionActionBatch {
-	if (EVENT_TRANSITIONS === null) {
-		EVENT_TRANSITIONS = new Map();
-		queueMicrotask(() => (EVENT_TRANSITIONS = null));
-	}
-	const earlier = EVENT_TRANSITIONS.get(owner);
-	EVENT_TRANSITIONS.set(owner, batch);
 	const join = (hook: TransitionHookSlot | null) => {
 		if (hook === null || hook.block.idState.renderOwner !== owner) return;
 		if (hook.last !== null) entangleTransitionBatches(hook.last, batch);
@@ -1217,7 +1216,7 @@ function joinTransition(
 	};
 	join(batch.hook);
 	batch.hooks?.forEach(join);
-	return entangleTransitionBatches(earlier ?? batch, batch);
+	return rootTransitionBatch(batch);
 }
 
 /**
@@ -1339,6 +1338,8 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 		requestBatch !== null && takeRequestCues(requestBatch) ? requestBatch : null,
 	);
 	const generation = request ? owner.generation : -1;
+	// What stopped in one render shows together.
+	for (const batch of batches) entangleTransitionBatches(batches[0], batch);
 	for (const batch of batches)
 		holdAttempt(
 			transaction,
