@@ -136,6 +136,9 @@ export interface Journaled {
 	readonly passed?: true;
 }
 
+/** What is stored. The journal is listed by hashed name, so an entry carries its submission order. */
+type JournalEntry = Journaled & { order: [number, number] };
+
 const MB = 1024 * 1024;
 
 /**
@@ -219,7 +222,7 @@ export interface Persistence {
 	discard(key: string, revision?: string, value?: unknown): void;
 	/**
 	 * Save a durable write; resolves once it is stored, or once storage has failed.
-	 * One that `passed` only marks its entry, if that is still there.
+	 * One that `passed` only marks its entry, with the next save, if that is still there.
 	 */
 	journal(write: Journaled): Promise<void>;
 	/** Remove a write from the journal once its outcome is known. */
@@ -400,11 +403,13 @@ export function createPersistence(
 	let partition = '';
 	/** The journal is its own partition, which purging never touches. */
 	let journalPartition = '';
-	/** Journaled operation IDs, and their hashed names. */
-	const journaled = new Map<string, string>();
+	/** The journal's entries and their hashed names, by operation ID. */
+	const journaled = new Map<string, { name: string; entry: JournalEntry }>();
 	/** Breaks ties between writes journaled in the same millisecond. */
 	let submitted = 0;
 	const ended = new Set<string>();
+	/** Journaled writes that a later one has passed, until their entries say so too. */
+	const passed = new Set<string>();
 	/** When each tag, or a read without a value, was last marked stale, kept in its own partition. */
 	let marksPartition = '';
 	const marks = new Map<string | null, number>();
@@ -619,6 +624,23 @@ export function createPersistence(
 		}
 	}
 
+	async function sealed(key: string, text: string, now: number) {
+		const value = await cipher.seal(text, key);
+		const size = value.length;
+		const meta = { key, size, savedAt: now, expiresAt: null, lastUsed: now, version: '' };
+		return { meta, value };
+	}
+
+	/** A journal entry. An unreadable one has no trustworthy operation ID or receipt. */
+	async function entryOf(name: string): Promise<JournalEntry | undefined> {
+		try {
+			const text = await storage.get(journalPartition, name);
+			return text === undefined ? undefined : devalue.parse(await cipher.open(text, name));
+		} catch {
+			return undefined;
+		}
+	}
+
 	async function flush(mayRetry: boolean): Promise<void> {
 		await ready;
 		// Marks for one read concern its saved copy, and go with it.
@@ -644,7 +666,8 @@ export function createPersistence(
 		// checkpoints belong to the next batch, with the values they changed.
 		const checkpoint = marksChanged ? { marks: [...marks], cursors: [...cursors] } : null;
 		marksChanged = false;
-		const settled = ended.size ? [...ended] : null;
+		const settled = [...ended];
+		const marked = [...passed];
 		for (let i = 0; i < keys.length; i++) {
 			const key = keys[i]!;
 			const saving = saves[i];
@@ -698,14 +721,7 @@ export function createPersistence(
 			const text = devalue.stringify(checkpoint);
 			const own = crypto.randomUUID();
 			// Every save replaces the first copy, so it has the last save's cursors. Older builds read only it.
-			const put = await Promise.all(
-				[marksPartition, own].map(async (key) => {
-					const value = await cipher.seal(text, key);
-					const size = value.length;
-					const meta = { key, size, savedAt: now, expiresAt: null, lastUsed: now, version: '' };
-					return { meta, value };
-				}),
-			);
+			const put = await Promise.all([marksPartition, own].map((key) => sealed(key, text, now)));
 			try {
 				await storage.commit(marksPartition, put, [...merged]);
 				merged = new Set([own]);
@@ -715,11 +731,20 @@ export function createPersistence(
 				return;
 			}
 		}
-		if (!cleared && settled) {
+		if (!cleared && (settled.length > 0 || marked.length > 0)) {
 			// A crash before the values and invalidations commit must still find the receipt.
 			try {
-				await storage.commit(journalPartition, [], settled);
+				const put = [];
+				for (const id of marked) {
+					// Unknown here if an earlier owner journaled it. Settled meanwhile, it is gone.
+					const name = await cipher.name(`write\n${id}`);
+					const entry = journaled.get(id)?.entry ?? (await entryOf(name));
+					if (entry)
+						put.push(await sealed(name, devalue.stringify({ ...entry, passed: true }), now));
+				}
+				await storage.commit(journalPartition, put, settled);
 				for (const name of settled) ended.delete(name);
+				for (const id of marked) passed.delete(id);
 			} catch {
 				retryOnce(mayRetry);
 			}
@@ -822,39 +847,28 @@ export function createPersistence(
 			});
 		},
 		journal(write) {
+			if (write.passed) {
+				passed.add(write.id);
+				schedule();
+				return writing;
+			}
 			const saving = writing.then(async () => {
 				await ready;
 				if (cleared) return;
 				const name = await cipher.name(`write\n${write.id}`);
-				let entry: object;
-				if (write.passed) {
-					const held = await storage.get(journalPartition, name);
-					if (held === undefined) return;
-					entry = { ...devalue.parse(await cipher.open(held, name)), passed: true };
-				} else {
-					// Storage lists the journal by hashed name, so the entry carries its submission order.
-					entry = { ...write, order: [hostDateNow(), ++submitted] };
-				}
-				const value = await cipher.seal(devalue.stringify(entry), name);
-				const now = hostDateNow();
-				const meta = {
-					key: name,
-					size: value.length,
-					savedAt: now,
-					expiresAt: null,
-					lastUsed: now,
-					version: '',
-				};
-				await storage.commit(journalPartition, [{ meta, value }], []);
-				journaled.set(write.id, name);
+				const entry: JournalEntry = { ...write, order: [hostDateNow(), ++submitted] };
+				const put = [await sealed(name, devalue.stringify(entry), hostDateNow())];
+				await storage.commit(journalPartition, put, []);
+				journaled.set(write.id, { name, entry });
 			});
 			// A write is still sent when storage fails; it is only not durable.
 			writing = saving.catch(() => {});
 			return writing;
 		},
 		unjournal(id) {
-			const name = journaled.get(id);
+			const name = journaled.get(id)?.name;
 			journaled.delete(id);
+			passed.delete(id);
 			const end = (name: string) => (ended.add(name), schedule());
 			if (name !== undefined) end(name);
 			// Journaled by an earlier owner of the partition, such as a data worker that crashed.
@@ -863,18 +877,13 @@ export function createPersistence(
 		async recover() {
 			await ready;
 			if (cleared) return [];
-			const writes: Array<Journaled & { order: [number, number] }> = [];
+			const writes: JournalEntry[] = [];
 			const metas = await storage.index(journalPartition).catch(() => []);
 			for (const { key: name } of metas) {
-				const text = await storage.get(journalPartition, name).catch(() => undefined);
-				if (text === undefined) continue;
-				try {
-					const write = devalue.parse(await cipher.open(text, name));
-					journaled.set(write.id, name);
-					writes.push(write);
-				} catch {
-					// An unreadable journal value has no trustworthy operation ID or receipt.
-				}
+				const entry = await entryOf(name);
+				if (!entry) continue;
+				journaled.set(entry.id, { name, entry });
+				writes.push(entry);
 			}
 			return writes.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1]);
 		},
