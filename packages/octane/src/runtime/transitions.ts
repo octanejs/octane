@@ -2728,7 +2728,7 @@ export interface TransitionHookSlot extends QueuedCell {
 	profileSlot?: HookSlot;
 	/** The form whose Actions it starts (createFormHook). */
 	form?: HTMLFormElement;
-	/** The error of a returned form that is still there after a render: the next one throws it. */
+	/** The error of a form that stayed although no render threw it. The next one does. */
 	stays?: { value: unknown };
 	start: (fn: () => void | Promise<unknown>) => void;
 	publish: (pending: boolean) => void;
@@ -2742,6 +2742,8 @@ export function reportTransitionError(error: unknown, hook?: TransitionHookSlot)
 		// its own, so other Actions that still run don't hold it back.
 		const batch = createTransitionActionBatch();
 		TRANSITION_HOOK_DRIVER.queueError(batch, hook, { value: error });
+		if (SUBMIT_DISPATCH_DRIVER && hook.form)
+			onTransitionBatchFinished(batch, () => SUBMIT_DISPATCH_DRIVER!.checkError(hook));
 		TRANSITION_HOOK_DRIVER.add(batch, hook);
 		TRANSITION_HOOK_DRIVER.publish(batch);
 		batch.closed = true;

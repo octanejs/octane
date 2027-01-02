@@ -1,5 +1,6 @@
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, mount, flushEffects } from './_helpers';
+import { loadCompiledFixtureSource } from './_server-fixture.js';
 import { createRoot, flushSync, startTransition } from '../src/index.js';
 import {
 	getTransitionFallbackTimeout,
@@ -1256,15 +1257,20 @@ describe('direct dispatch (formAction(payload) outside a form)', () => {
 describe('the error of a raw <form action={fn}>', () => {
 	const places = ['component', 'button', 'arm', 'row', 'returned'] as const;
 	type Where = (typeof places)[number];
-	const mountForm = (action: () => void | Promise<void>, where: Where = 'component') => {
+	const mountForm = (
+		action: () => void | Promise<void>,
+		where: Where = 'component',
+		Page = CaughtPlainForm,
+	) => {
 		const reported: unknown[] = [];
 		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const el = document.body.appendChild(document.createElement('div'));
 		const root = createRoot(el, { onCaughtError: (error) => reported.push(error) });
 		const api = {} as PlainFormApi;
-		const render = () => flushSync(() => root.render(CaughtPlainForm, { where, api, action }));
+		const render = () => flushSync(() => root.render(Page, { where, api, action }));
 		render();
 		return {
+			api,
 			el,
 			api,
 			reported,
@@ -1368,6 +1374,69 @@ describe('the error of a raw <form action={fn}>', () => {
 		await settle();
 		expect(page.el.textContent).toBe('offline');
 		page.unmount();
+	});
+
+	// A production build skips a component or a list whose inputs are the same as before.
+	describe.each(['component', 'list'])('if the next render skips the %s with the form', (part) => {
+		// Renders without end would also keep the test from ending.
+		beforeEach(() => {
+			const queue = queueMicrotask;
+			let left = 200;
+			vi.spyOn(globalThis, 'queueMicrotask').mockImplementation((fn) => left-- > 0 && queue(fn));
+		});
+		afterEach(() => vi.restoreAllMocks());
+		const form = '<PlainForm action={action} />';
+		const load = (pending: string) =>
+			loadCompiledFixtureSource(
+				`import { use, useState } from 'octane';
+				function PlainForm({ action }) @{
+					<form action={action}><button>{'save'}</button></form>
+				}
+				function Editor({ action }) @{
+					const [rows] = useState([1]);
+					<div>${part === 'list' ? `@for (const row of rows; key row) { ${form} }` : form}</div>
+				}
+				function Data({ data }) @{
+					<b>{use(data) as string}</b>
+				}
+				export function Page({ action, api }) @{
+					const [data, setData] = useState(null);
+					api.load = setData;
+					@try {
+						<section>
+							@if (data) { <Data data={data} /> }
+							<Editor action={action} />
+						</section>
+					} ${pending} @catch (error) {
+						<p>{error.message as string}</p>
+					}
+				}`,
+				{ id: 'skipped-form.tsrx', compileOptions: { dev: false, hmr: false } },
+			).Page;
+
+		it.each(['', '@pending { <i /> }'])('shows (%s)', async (pending) => {
+			const failure = new Error('offline');
+			const page = mountForm(() => Promise.reject(failure), 'component', load(pending));
+			await act(() => page.submit());
+			expect(page.el.textContent).toBe('offline');
+			expect(page.reported).toEqual([failure]);
+			page.unmount();
+		});
+
+		it('shows after the data of a @pending that hid the form', async () => {
+			const reply = deferred();
+			const data = deferred<string>();
+			const page = mountForm(() => reply.promise, 'component', load('@pending { <i /> }'));
+			page.submit();
+			flushSync(() => (page.api as any).load(data.promise));
+			expect(page.el.querySelector('i')).not.toBeNull();
+			const failure = new Error('offline');
+			await act(() => reply.reject(failure));
+			await act(() => data.resolve('data'));
+			expect(page.el.textContent).toBe('offline');
+			expect(page.reported).toEqual([failure]);
+			page.unmount();
+		});
 	});
 
 	describe('while more content loads behind a @pending', () => {

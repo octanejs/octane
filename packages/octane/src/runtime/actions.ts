@@ -32,6 +32,7 @@ import {
 	throwTransitionError,
 } from './engine.js';
 import {
+	deferHiddenRevealAction,
 	foldHookQueue,
 	queueHookUpdate,
 	ensureHooks,
@@ -48,7 +49,7 @@ import {
 } from './transitions.js';
 import { CURSOR } from './hydration.js';
 import { reassertControlledIn } from './portals.js';
-import { findTryHandler } from './suspense.js';
+import { findSuspenseHiddenTry, findTryHandler } from './suspense.js';
 import { CURRENT_SCOPE, CURRENT_BLOCK, ROOT_RENDER_TRANSACTION } from './render.js';
 import { atCommit } from './commit.js';
 import { blockRare } from './block.js';
@@ -366,34 +367,39 @@ export function holdFormError(
  */
 export function throwFormError(scope: Scope): void {
 	blockOfScope(scope).rare?.forms?.forEach((hook) => {
-		// A returned form has no branch of its own. Only its next render shows whether it stays.
+		// A returned form has no branch of its own (checkFormError).
 		if (
-			hook.scope === scope &&
-			(!(hook.form as any)[DEOPT_DESC] || hook.stays === readTransitionError(hook))
+			hook.stays === readTransitionError(hook) ||
+			(hook.scope === scope && !(hook.form as any)[DEOPT_DESC])
 		)
 			throwTransitionError(hook);
 	});
 }
 
-/** After a Block has rendered without the error of a returned form: throw it if the form stays. */
-export function checkReturnedForms(block: Block): void {
-	block.rare?.forms?.forEach((hook, _, forms) => {
-		const failed = readTransitionError(hook);
-		if (failed === undefined) return;
-		const check = () => {
-			if (hook.error !== failed || block.disposed) return;
-			const form = hook.form!;
-			if (form.getRootNode() === block.parentNode.getRootNode()) {
-				hook.stays = failed;
-				return scheduleRender(block);
-			}
-			forms.delete(hook);
+/**
+ * The render that brings a form's error may not throw it: the form was returned, or the compiler
+ * skipped its part (compilerMemoRegion). It then goes to the `@catch`, if the form stays.
+ */
+export function checkFormError(hook: TransitionHookSlot): void {
+	const { block, form, error } = hook;
+	// After the commit.
+	queueMicrotask(() => {
+		if (!error || hook.error !== error || block.disposed) return;
+		if (form!.getRootNode() !== block.parentNode.getRootNode()) {
+			block.rare!.forms!.delete(hook);
 			(form as any).$$formHook = undefined;
 			hook.starts++;
 			hook.error = undefined;
-			console.error(failed.value);
-		};
-		atCommit(queueMicrotask, check);
+			console.error(error.value);
+			return;
+		}
+		// Content that waits shows first. Its next page may replace the form.
+		const waiting = findSuspenseHiddenTry(block);
+		if (waiting !== null) deferHiddenRevealAction(waiting, () => checkFormError(hook));
+		else {
+			hook.stays = error;
+			scheduleRender(block);
+		}
 	});
 }
 

@@ -1022,7 +1022,6 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 		) {
 			block.outputHandler(block, out ?? null);
 		}
-		if (SUBMIT_DISPATCH_DRIVER) SUBMIT_DISPATCH_DRIVER.checkReturned(block);
 		// finishEffectRender exists to invalidate registered effect slots this
 		// render never reached; it early-returns on `effectSlots === null` (the
 		// render version it also checks is 0 exactly then — see above). effectSlots
