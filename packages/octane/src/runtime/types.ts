@@ -28,7 +28,7 @@ import type {
 	ViewTransitionInstance,
 } from './view-transition.js';
 import type { TrackedThenable } from './use.js';
-import type { DeferredSlot, HookUpdate, TransitionHookSlot } from './transitions.js';
+import type { HookUpdate, TransitionHookSlot } from './transitions.js';
 import type { Context, DEFAULT_CTX, DirectContextReads } from './context.js';
 import type { PortalSlot } from './portals.js';
 import type { BlockKind, BlockRare, SLOT_FLAG_TEARDOWN } from './block.js';
@@ -521,10 +521,8 @@ export interface TransitionActionBatch {
 	finished: boolean;
 	/** Runtime callbacks waiting for this batch's work and every hold to finish. */
 	finishListeners: Set<() => void> | null;
-	/** Holds keeping it from rendering (TransitionHold.suspends). */
+	/** Waits that keep it, and those entangled into it, from rendering (setWaitPhase). */
 	suspended: number;
-	/** Queued updates as (cell, block) pairs, without the cell if a reducer computes it (changesNothing). */
-	updates?: (QueuedCell | Block | null)[];
 	/** Profile builds only: queued updates as (cell, block, cause, slot) quadruples. */
 	profile?: unknown[];
 	/**
@@ -540,12 +538,6 @@ export interface TransitionActionBatch {
 	falling: boolean;
 	/** QUEUE_REINDEX_EPOCH when its hooks last raised isPending (queueTransitionFall). */
 	cueEpoch: number;
-	/** Held, but not rendered since the last update: what it waits for may be old (renderDueTransition). */
-	due?: boolean;
-	/** The drain that last held it: entries of that one belong to the same render (forgetWaits). */
-	heldDrain?: number;
-	/** The deferred values this batch swaps, if that is its only work. */
-	swaps?: DeferredSlot<unknown>[];
 	pendingHolds?: number;
 	workComplete?: boolean;
 	/**

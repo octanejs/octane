@@ -8716,6 +8716,13 @@
       "replacement": "Extract a component, or set `split={false}`.",
       "url": "https://octanejs.dev/docs/compiler-diagnostics#octane-hydrate-super-capture"
     },
+    "OCTANE_HYDRATE_CAPTURE_ASSIGNMENT": {
+      "severity": "error",
+      "category": "Bugs",
+      "detects": "A split `Hydrate` child that assigns a variable declared outside the boundary, such as `count++`.",
+      "replacement": "Keep the value in state, assign it in a function outside the boundary, or set `split={false}`.",
+      "url": "https://octanejs.dev/docs/compiler-diagnostics#octane-hydrate-capture-assignment"
+    },
     "OCTANE_HYDRATE_DIRECT_HOOK": {
       "severity": "error",
       "category": "Bugs",

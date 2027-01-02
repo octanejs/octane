@@ -2014,6 +2014,9 @@ takes one of four forms.
 - Use `{ put: Entity, value }` when the event includes the current record from
   the server. Every read and view that holds the record sees the new fields,
   and views adjust their order.
+  Send the same fields as your reads do. If one is missing, the store can't
+  always tell your own write from somebody else's change, and may load the
+  views again to be sure.
 - Use `{ remove: Entity, id }` when the server deleted a record. The store
   removes it from every list.
 - Use `{ read: Read, input?, value }` when the event includes the entire

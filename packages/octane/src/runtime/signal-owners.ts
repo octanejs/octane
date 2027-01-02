@@ -1476,16 +1476,17 @@ export function retainNativeRetryReads(block: Block, reads: NativeReadWitness): 
 			if (ROOT_RENDER_ROLLBACK) return;
 			const generation = next.generation;
 			queueMicrotask(() => {
+				const { wakeable } = owner;
 				if (
 					owner.disposed ||
 					owner.nativeRetry !== next ||
 					next.generation !== generation ||
-					owner.wakeable === null
+					wakeable === null
 				)
 					return;
 				owner.wakeable = null;
 				owner.generation++;
-				if (!TRANSITION_ROOT_DRIVER || !TRANSITION_SUSPENSE_DRIVER?.retry(owner)) owner.retry();
+				if (TRANSITION_SUSPENSE_DRIVER?.answer(owner, wakeable) === undefined) owner.retry();
 			});
 		});
 		owner.nativeRetry = retry = next;

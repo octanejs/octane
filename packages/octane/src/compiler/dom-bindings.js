@@ -42,6 +42,7 @@ import {
 	DOM_BINDINGS_MOUNT_QUERY,
 	HYDRATE_ISLAND_RENDERER_QUERY,
 } from './dom-binding-request.js';
+import { hydrateBoundaryRequest } from './hydrate-boundaries.js';
 
 export { DOM_BINDINGS_QUERY, DOM_BINDINGS_MOUNT_QUERY } from './dom-binding-request.js';
 export const DOM_BINDING_COMPILER_ABI_VERSION = 1;
@@ -2528,7 +2529,11 @@ function bindingIslandModule(ast, filename, island) {
 					[],
 					'value',
 					b.literal(
-						`${relativeModuleRequest(filename, island.host)}?octane-hydrate=${encodeURIComponent(island.boundary)}&${HYDRATE_ISLAND_RENDERER_QUERY}=1`,
+						hydrateBoundaryRequest(
+							relativeModuleRequest(filename, island.host),
+							island.boundary,
+							`&${HYDRATE_ISLAND_RENDERER_QUERY}=1`,
+						),
 					),
 				),
 				origin,

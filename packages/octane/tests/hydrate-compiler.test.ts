@@ -713,6 +713,17 @@ export function App(props) @{
 					'const initial = { size: sizes[0] };\ntype Initial = typeof initial;',
 				],
 				['class with a static field', 'class Registry { static entry = Reviews; }'],
+				[
+					'class with a parameter property',
+					'class Registry { static first = new Registry(); constructor(readonly entry = Reviews) {} }',
+				],
+				['enum', 'enum Size { First = 1, Last = sizes.length }'],
+				['exported const enum', 'const enum Size { Last = sizes.length }\nexport { Size };'],
+				['namespace', 'namespace Registry { export const entry = Reviews; }'],
+				[
+					'nested namespace',
+					'namespace Registry.Entries { export enum Size { Last = sizes.length } }',
+				],
 			].map(([kind, declaration]) => [kind, dev, declaration] as const),
 		),
 	)(
@@ -790,6 +801,68 @@ export function App(props) @{
 			environment: 'client',
 		})!;
 		expect(staticImportLocals(child.code, './review-data.js')).toEqual(['reviewPrefix']);
+	});
+
+	it.each([
+		['an enum', 'enum Size { Last = data.sizes.length }'],
+		['a namespace', 'export namespace Registry { export const last = () => data.sizes.length; }'],
+		['an import alias', 'import sizes = data.sizes;\nexport const last = sizes.length;'],
+	])('keeps an import that only %s next to a split child reads', (_kind, declaration) => {
+		const source = `
+import { Hydrate } from 'octane';
+import * as data from './review-data.js';
+${declaration}
+export function App() @{ <Hydrate when={gate}><button>Reviews</button></Hydrate> }
+`;
+		const root = compiler().transform(source, FILE, { environment: 'client' })!;
+		expect(staticImportLocals(root.code, './review-data.js')).toEqual(['data']);
+	});
+
+	it('keeps a component of a split child with the namespace that it reads', () => {
+		const source = `
+import { Hydrate } from 'octane';
+namespace Labels { export const prefix = 'review:'; }
+function Reviews(props) @{ <button>{(Labels.prefix + props.label) as string}</button> }
+export function App(props) @{
+  <Hydrate when={gate}><Reviews label={props.label} /></Hydrate>
+}
+`;
+		const root = compiler().transform(source, FILE, { environment: 'client' })!;
+		expect(identifierArrays(root.code)).toContainEqual(['Reviews', 'props']);
+	});
+
+	it('gives a split child what an enum or a parameter property in it reads', () => {
+		const source = `
+import { Hydrate } from 'octane';
+import { reviewPrefix, sizes } from './review-data.js';
+function Reviews() @{
+  enum Size { Last = sizes.length }
+  class Review { constructor(readonly label = reviewPrefix) {} }
+  <button>{(new Review().label + Size.Last) as string}</button>
+}
+export function App() @{ <Hydrate when={gate}><Reviews /></Hydrate> }
+`;
+		const child = compiler().transform(source, `${FILE}?octane-hydrate=0`, {
+			environment: 'client',
+		})!;
+		expect(staticImportLocals(child.code, './review-data.js')).toEqual(['reviewPrefix', 'sizes']);
+	});
+
+	it('moves a split child past an enum and a namespace with a name of their own', () => {
+		const source = `
+import { Hydrate } from 'octane';
+import { sizes } from './review-data.js';
+enum Size { sizes = 1, Last = sizes }
+namespace Registry { const sizes = [1]; export const last = sizes.length; }
+declare namespace Types { const last: typeof sizes; }
+export function App() @{
+  <main title={Size.Last + Registry.last}>
+    <Hydrate when={gate}><button>{sizes.length as string}</button></Hydrate>
+  </main>
+}
+`;
+		const root = compiler().transform(source, FILE, { environment: 'client' })!;
+		expect(hasStaticImport(root.code, './review-data.js')).toBe(false);
 	});
 
 	it('keeps one module identity for declarations shared by sibling split children', () => {
@@ -1332,6 +1405,28 @@ ${page(
 		expect(part.code).toContain("import { row } from './rows'");
 	});
 
+	it.each([
+		['a namespace', 'namespace Names { export const list = VIEW; export const first = row; }'],
+		[
+			'an enum',
+			'export function names() { const list = VIEW; enum Names { First = row.length } return [list, Names.First]; }',
+		],
+	])('keeps the import `row` that %s reads next to an `@for (var row of rows)`', (_name, code) => {
+		const source = `
+import { Hydrate } from 'octane';
+import { row, rows } from './rows';
+${code.replace('VIEW', '<ul>@for (var row of rows) { <li>{row as string}</li> }</ul>')}
+export function View() @{ <main><Hydrate when={gate}><p>{row as string}</p></Hydrate></main> }
+`;
+		const root = compiler().transform(source, FILE, { environment: 'client' })!;
+		const part = compiler().transform(source, `${FILE}?octane-hydrate=0`, {
+			environment: 'client',
+		})!;
+		expect(root.code).toContain("import { row, rows } from './rows'");
+		expect(identifierArrays(root.code)).not.toContainEqual(['row']);
+		expect(part.code).toContain("import { row } from './rows'");
+	});
+
 	it('only recognizes direct static Hydrate imports and respects lexical shadowing', () => {
 		const namespace = `
 import * as Octane from 'octane';
@@ -1487,6 +1582,66 @@ export function App() @{
 		expect(serverCode).not.toContain('live tsrx-');
 		expect(hashes(clientCode).size).toBeGreaterThan(0);
 		expect(hashes(clientCode)).toEqual(hashes(serverCode));
+	});
+
+	const assigning = (declaration: string, handler: string, attributes = 'when={gate}') =>
+		`import { Hydrate } from 'octane'; ${declaration}
+export function App({ gate }) @{ <main><b>{count as string}</b><Hydrate ${attributes}><button onClick={${handler}}>+</button></Hydrate></main> }`;
+	const transformPart = (source: string, part = '0') =>
+		compiler().transform(source, `${FILE}?octane-hydrate=${part}`, { environment: 'client' });
+
+	it.each([
+		'() => { count++; }',
+		'() => { count += 2; }',
+		'() => { [count] = [1]; }',
+		'() => { ({ count = 1 } = {}); }',
+		'() => { for (count of [1, 2]) {} }',
+		'() => { (count as any) = 1; }',
+		'() => { const later = () => { count = 1; }; later(); }',
+	])('reports a split child that assigns an outer variable: %s', (handler) => {
+		const source = assigning('let count = 0;', handler);
+		let thrown: any = null;
+		try {
+			transformPart(source);
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toMatchObject({
+			code: 'OCTANE_HYDRATE_CAPTURE_ASSIGNMENT',
+			filename: '/src/App.tsrx',
+			loc: { line: 2 },
+		});
+		expect(thrown.message).toContain('`count`');
+		expect(thrown.message).toContain('split={false}');
+	});
+
+	it('does not suggest split={false} for an independent child that assigns an outer variable', () => {
+		const source = assigning('let count = 0;', '() => { count++; }', 'independent when={gate}');
+		expect(() => transformPart(source)).toThrow(
+			/cannot assign `count`.*state of a child component/,
+		);
+	});
+
+	it.each([
+		['a parameter', 'let count = 0;', '(count) => { count = 1; }'],
+		['a variable of the handler', 'let count = 0;', '() => { let count = 1; count++; }'],
+		['a loop variable', 'let count = 0;', '() => { for (let count of [1]) count++; }'],
+		['a function outside', 'let count = 0; function add() { count++; }', '() => add()'],
+		['a field', 'const count = { value: 0 };', '() => { count.value++; }'],
+	])('allows a split child to change %s', (_name, declaration, handler) => {
+		expect(() => transformPart(assigning(declaration, handler))).not.toThrow();
+	});
+
+	it('allows assignments to a module variable that moves with the split child', () => {
+		const source = `import { Hydrate } from 'octane'; let count = 0;
+export function App({ gate }) @{ <Hydrate when={gate}><button onClick={() => { count++; }}>+</button></Hydrate> }`;
+		expect(transformPart(source)?.code).toContain('let count = 0');
+	});
+
+	it('ignores assignments in static children of a split child', () => {
+		const source = `import { Hydrate } from 'octane'; import { never } from 'octane/hydration'; let count = 0;
+export function App({ gate }) @{ <main><b>{count as string}</b><Hydrate when={gate}><section><Hydrate split={false} when={never()}><button onClick={() => { count++; }}>+</button></Hydrate></section></Hydrate></main> }`;
+		expect(() => transformPart(source)).not.toThrow();
 	});
 
 	it.each([

@@ -118,6 +118,8 @@ Neither renderer's `use` accepts a read handle.
   running in this tab or another tab cannot satisfy it. If a later refresh
   replaces the load, both calls wait for the replacement. A saved value can
   appear in the meantime. Check the snapshot for errors after the promise resolves.
+  If a feed keeps changing the read, the value can still be stale then, also
+  after a `prefetch()`.
   Journal receipts are the exception. Tabs share one outcome for each write
   so they all settle it the same way.
 - `handle.subscribe(notify, { fetch: false })` observes the same entry while
@@ -167,7 +169,9 @@ Neither renderer's `use` accepts a read handle.
 - A view's records are shared: one table per entity holds the newest confirmed
   copy of each record any view loaded, and every view of the entity is
   evaluated over it with outstanding edits applied. The store loads a margin
-  beyond the visible window.
+  beyond the visible window. If a feed or another load changed a record while
+  a write to it was out, only the server knows which came last. The views then
+  show the write's reply first, and reload once no edit is pending.
 - A view's related records are shared records of their own entities. A row
   shows each with outstanding edits applied, and is the same object until its
   record or one of its related records changes. A change to a related record
@@ -621,6 +625,11 @@ by itself after a restart; within a session, deciding it is the app's.
   concurrently. The default HTTP transport sends one request per write.
 - The order is per store. Writes another tab or another client sends are not
   ordered with them.
+- Pass a new object for each write, and don't change it afterwards. The store
+  keeps the input and doesn't copy it. It sends the input a moment after the
+  call, or later if the write waits for an earlier one, and the page keeps
+  reading it while the edit shows. If you change the object in between, the
+  server can save something other than what the page showed.
 
 When a write must only happen if another succeeded, await the first:
 
@@ -666,6 +675,10 @@ active. A refresh then could miss an edit made before the source subscribes.
   computer's clock was set back. Values loaded or restored later stay, as do
   saved copies of reads this tab has not opened: the tab that received the
   changes marked those.
+- Send rows with the same fields as the reads have. If a row lacks a field that
+  a write's reply has, or has more fields in a nested object, the store can't
+  tell your own write from somebody else's change. A write whose event arrives
+  before its reply then reloads the views once.
 - Frames apply in order. Event IDs seen recently (256 per feed) apply once.
   An event received before a failed refresh can supply a stale value alongside
   the error, even if validation finishes later.
@@ -686,6 +699,10 @@ active. A refresh then could miss an edit made before the source subscribes.
   and replica clocks tie and the request ID cannot establish order, the replica
   uses its receipt order. Delayed validation at the owner can then make a
   buffered update appear newer than a reply or error.
+- A change that arrives during a load starts it over, up to 20 times or for 2
+  seconds. Then the next load finishes: the read shows its reply with the
+  changes since, marked stale. It loads again once the feed has been quiet for
+  250 ms, or after a second.
 - The store resumes from the last cursor, which a persistent store saves with
   the values it covers. On a gap frame, an event that fails validation, or a
   cursorless reconnect, every read in `covers` is marked stale. This also
@@ -716,7 +733,13 @@ active. A refresh then could miss an edit made before the source subscribes.
   fails, a valid cached value can still show alongside the error.
   `persist: false` disables restoration.
 - Stale marks survive restarts: each tag and entity keeps when it was last
-  marked.
+  marked. This needs one writer for the partition. Tabs that each have their own
+  store or owner save their marks and feed cursors as one record, and the last
+  save replaces the others, even if it only follows a feed event. A value one
+  tab marked stale and no tab has loaded since can then restore unmarked, until
+  its `fresh` runs out. A shared worker prevents this, see
+  [Cross-tab owner](#cross-tab-owner). Where SharedWorker is missing, as in
+  Chrome on Android, `sharedOwner` gives each tab an owner of its own.
 - A changed value saves once `delay` (default 50 ms) passes with no other
   value changing, and never more than ten times `delay` after the first
   change, so a burst of replies or feed events is written once. Other changes,

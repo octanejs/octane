@@ -451,8 +451,12 @@ export function applySlotNext(slot: { next: SlotNext | null }): void {
 	// A deletion cleanup can unmount the slot's owner before its content lands.
 	if (members === null || (next.owner !== null && next.owner.disposed)) return;
 	const frag = next.frag;
-	// A branch arm's detached root lands alone, with no members to rehome.
-	if (frag !== null || next.root !== null) parent.insertBefore(frag ?? next.root!, before);
+	// A branch arm's detached root lands alone, with no members to rehome. An
+	// empty fragment lands nowhere: the render that opened it suspended, and
+	// `before` can be a node of the next row, which may have left just now.
+	const landing = frag ?? next.root;
+	if (landing !== null && !(ROOT_SUSPENSE && landing === frag && getFirstChild(landing) === null))
+		parent.insertBefore(landing, before);
 	for (let i = 0; i < members.length; i += 2) {
 		const member = members[i];
 		const from = members[i + 1];

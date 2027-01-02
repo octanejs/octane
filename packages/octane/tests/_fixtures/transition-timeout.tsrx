@@ -56,55 +56,6 @@ export function TimedSuspendingFallback(props: {
 	</Suspense>
 }
 
-type TimedSetters = Record<'outer' | 'inner', (promise: Promise<string>) => void>;
-
-interface TimedProps {
-	set: TimedSetters;
-	initial: Promise<string>;
-	onShow?: ((text: string) => void) | undefined;
-}
-
-function TimedText(props: TimedProps) @{
-	const [promise, setPromise] = useState(props.initial);
-	props.set.outer = setPromise;
-	const text = use(promise) as string;
-	useLayoutEffect(() => props.onShow?.(text));
-	<span>{text}</span>
-}
-
-// The state is around the inner boundary, not inside it.
-function TimedPanel(props: TimedProps) @{
-	const [promise, setPromise] = useState(props.initial);
-	props.set.inner = setPromise;
-	@try {
-		<SuspendingLeaf promise={promise} />
-	} @pending {
-		<span>{'inner loading'}</span>
-	} @catch (error) {
-		<span>{(error as Error).message as string}</span>
-	}
-}
-
-const TIMED_PARTS = ['text', 'panel'];
-
-export function TimedNestedData(props: TimedProps) @{
-	<div>
-		@try {
-			<section>
-				@for (const part of TIMED_PARTS; key part) {
-					@if (part === 'text') {
-						<TimedText set={props.set} initial={props.initial} onShow={props.onShow} />
-					} @else {
-						<TimedPanel set={props.set} initial={props.initial} />
-					}
-				}
-			</section>
-		} @pending {
-			<span>{'outer loading'}</span>
-		}
-	</div>
-}
-
 export function TransitionAddsNestedBoundary(props: {
 	promise: Promise<string>;
 	initiallyVisible: boolean;
@@ -438,6 +389,44 @@ export function TimedHiddenRejection(props) @{
 			<span id="rejection-fallback">{'loading'}</span>
 		} @catch (error) {
 			<CatchCommitProbe message={error.message} catchRef={props.catchRef} log={props.log} />
+		}
+	</div>
+}
+
+// A list and the details in it load on their own. The list's fallback covers both.
+function ListValue(props) @{
+	const [promise, setPromise] = useState(props.initialPromise);
+	props.set.list = setPromise;
+	<SuspendingLeaf promise={promise} />
+}
+
+function DetailsValue(props) @{
+	const [promise, setPromise] = useState(props.initialPromise);
+	props.set.details = setPromise;
+	@try {
+		<SuspendingLeaf promise={promise} />
+	} @pending {
+		<span>{'details loading'}</span>
+	}
+}
+
+export function ListWithDetails(props) @{
+	const [isPending, start] = useTransition();
+	props.set.start = start;
+	<div>
+		<span>{isPending ? 'busy' : 'idle'}</span>
+		@try {
+			<section>
+				@for (const part of ['list', 'details']; key part) {
+					@if (part === 'list') {
+						<ListValue set={props.set} initialPromise={props.initialPromise} />
+					} @else {
+						<DetailsValue set={props.set} initialPromise={props.initialPromise} />
+					}
+				}
+			</section>
+		} @pending {
+			<span>{'list loading'}</span>
 		}
 	</div>
 }

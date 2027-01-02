@@ -62,10 +62,6 @@ import {
 	releaseNativeAdoptions,
 	EFFECT_EVENT_LIFECYCLE_DEPTH,
 	type TransitionTaskDriver,
-	unsuspendTransitionHolder,
-	retryTransitionHolder,
-	releaseRenderedHolds,
-	wakeHeldTransitions,
 	COMMIT_OP,
 	journalRootProperty,
 	journalUndo,
@@ -106,7 +102,16 @@ import {
 	foldTransitionUpdate,
 	queueTransitionUpdate,
 	dropTransitionRender,
+	answerStop,
+	dropStop,
+	fallbackStop,
 	holdsUnrenderedTransition,
+	waitsFor,
+	wakeRoot,
+	waitsAt,
+	hasTurns,
+	takeTurns,
+	settleTurns,
 	discardHeldRoot,
 	supersedeRootRequest,
 	placeUrgentBeforeTransitions,
@@ -969,10 +974,16 @@ export function ensureTransitionDrivers(): void {
 function ensureTransitionSuspense(): TransitionSuspenseDriver | null {
 	if (!ROOT_SUSPENSE || !TRANSITION_ROOT_DRIVER) return null;
 	return (TRANSITION_SUSPENSE_DRIVER ??= {
-		retry: retryTransitionHolder,
-		unsuspend: unsuspendTransitionHolder,
+		answer: answerStop,
+		drop: dropStop,
+		fallback: fallbackStop,
 		holdsUnrendered: holdsUnrenderedTransition,
-		wake: wakeHeldTransitions,
+		waitsFor,
+		wake: wakeRoot,
+		waitsAt,
+		hasTurns,
+		takeTurns,
+		settleTurns,
 		setPausedReveal: setPendingPausedReveal,
 		hasDeferredReveal: hasDeferredHiddenReveal,
 		takeDeferredReveal: takeDeferredHiddenReveal,
@@ -986,7 +997,6 @@ export function ensureScheduledVisibilityDriver(): void {
 	const driver = (SCHEDULED_VISIBILITY_DRIVER ??= {
 		find: findScheduledVisibilityOwner,
 		holdsNativeRead: null,
-		releaseRendered: null,
 		reveal: null,
 		visible: null,
 		rehide: null,
@@ -995,7 +1005,6 @@ export function ensureScheduledVisibilityDriver(): void {
 	if (driver.reveal === null) {
 		driver.find = findScheduledVisibilityOwner;
 		driver.holdsNativeRead = holdsNativeRead;
-		driver.releaseRendered = releaseRenderedHolds;
 		driver.reveal = attemptHiddenReveal;
 		driver.visible = renderVisibleTry;
 		if (ROOT_SUSPENSE && TRANSITION_ROOT_DRIVER) ensureTransitionSuspense();
@@ -1011,7 +1020,6 @@ export function installActivityVisibilityDriver(
 		SCHEDULED_VISIBILITY_DRIVER = {
 			find,
 			holdsNativeRead: null,
-			releaseRendered: null,
 			reveal: null,
 			visible: null,
 			rehide,

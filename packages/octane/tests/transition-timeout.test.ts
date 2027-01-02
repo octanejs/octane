@@ -1,17 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { installTestClock, type TestClock } from 'octane/testing';
 import { mount, act } from './_helpers';
-import { createRoot, flushSync, startTransition } from '../src/index.js';
+import { flushSync, startTransition } from '../src/index.js';
 import {
 	setTransitionFallbackTimeout,
 	getTransitionFallbackTimeout,
 } from '../src/internal/client.js';
 import {
+	ListWithDetails,
 	TimedEntangledSupersession,
 	TimedHiddenDependentGroup,
 	TimedHiddenRetrySupersession,
 	TimedHiddenRejection,
-	TimedNestedData,
 	TimedNestedRefOrder,
 	TimedResumeEffectRollback,
 	TimedSuspendingFallback,
@@ -44,14 +44,6 @@ function fulfilled<T>(value: T): Promise<T> & { status: string; value: T } {
 	promise.status = 'fulfilled';
 	promise.value = value;
 	return promise;
-}
-
-/** The text that shows, with a space between elements. */
-function visibleText(node: Element): string {
-	if ((node as HTMLElement).style.display === 'none') return '';
-	return node.children.length === 0
-		? node.textContent!
-		: Array.from(node.children, visibleText).filter(Boolean).join(' ');
 }
 
 let clock: TestClock;
@@ -313,89 +305,6 @@ describe('useTransition — transition-timeout fallback', () => {
 			expect(parentObservations).toEqual([true]);
 			r.unmount();
 		} finally {
-			setTransitionFallbackTimeout(prevTimeout);
-		}
-	});
-
-	// act() renders the inner boundary once more by itself, so each way can hide a bug.
-	describe.each([
-		['in act()', true],
-		['without act()', false],
-	])('nested boundaries, %s', (_how, inAct) => {
-		it.each([
-			['the outer data arrives first', ['outer', 'inner'], 'outer inner', []],
-			['the inner data arrives first', ['inner', 'outer'], 'outer inner', []],
-			['the inner request fails', ['outer', 'error'], 'outer boom', ['boom']],
-		] as const)('shows both after the timeout when %s', async (_name, order, shown, reported) => {
-			const prevTimeout = getTransitionFallbackTimeout();
-			setTransitionFallbackTimeout(100);
-			const data = { outer: deferred<string>(), inner: deferred<string>() };
-			const set = {} as Record<'outer' | 'inner', (promise: Promise<string>) => void>;
-			const caught: string[] = [];
-			const container = document.createElement('div');
-			const root = createRoot(container, {
-				onCaughtError: (error) => caught.push((error as Error).message),
-			});
-			const step = async (update: () => void) => {
-				if (inAct) return act(update);
-				update();
-				await clock.settle();
-			};
-			try {
-				await step(() => root.render(TimedNestedData, { set, initial: fulfilled('old') }));
-				await step(() =>
-					startTransition(() => {
-						set.inner(data.inner.promise);
-						set.outer(data.outer.promise);
-					}),
-				);
-				await clock.advance(150);
-				expect(visibleText(container)).toBe('outer loading');
-				for (const next of order)
-					await step(() => {
-						if (next === 'error') data.inner.reject(new Error('boom'));
-						else data[next].resolve(next);
-					});
-				expect(visibleText(container)).toBe(shown);
-				expect(caught).toEqual(reported);
-			} finally {
-				root.unmount();
-				setTransitionFallbackTimeout(prevTimeout);
-			}
-		});
-	});
-
-	it('reports an error once when the outer content gives the inner boundary failing data as it shows', async () => {
-		const prevTimeout = getTransitionFallbackTimeout();
-		setTransitionFallbackTimeout(100);
-		const data = { outer: deferred<string>(), inner: deferred<string>() };
-		const set = {} as Record<'outer' | 'inner', (promise: Promise<string>) => void>;
-		const caught: string[] = [];
-		const container = document.createElement('div');
-		const root = createRoot(container, {
-			onCaughtError: (error) => caught.push((error as Error).message),
-		});
-		const reason = new Error('boom');
-		const failed = { status: 'rejected', reason, then() {} } as unknown as Promise<string>;
-		const onShow = (text: string) => {
-			if (text === 'outer') flushSync(() => set.inner(failed));
-		};
-		try {
-			await act(() => root.render(TimedNestedData, { set, initial: fulfilled('old'), onShow }));
-			await act(() =>
-				startTransition(() => {
-					set.inner(data.inner.promise);
-					set.outer(data.outer.promise);
-				}),
-			);
-			await clock.advance(150);
-			expect(visibleText(container)).toBe('outer loading');
-			await act(() => data.outer.resolve('outer'));
-			await act(() => data.inner.resolve('inner'));
-			expect(visibleText(container)).toBe('outer boom');
-			expect(caught).toEqual(['boom']);
-		} finally {
-			root.unmount();
 			setTransitionFallbackTimeout(prevTimeout);
 		}
 	});
@@ -952,5 +861,109 @@ describe('useTransition — transition-timeout fallback', () => {
 
 	it('defaults to holding already-visible content without a fallback timeout', () => {
 		expect(getTransitionFallbackTimeout()).toBe(Infinity);
+	});
+});
+
+describe('useTransition — content behind the fallback of an outer boundary', () => {
+	type Part = 'list' | 'details';
+
+	beforeEach(() => {
+		clock = installTestClock();
+	});
+	afterEach(() => {
+		clock.uninstall();
+	});
+
+	/** Each change asks for new data, which `answer` delivers as 'list 1', 'list 2', ... */
+	function mountList() {
+		const data = new Map<string, Deferred<string>>();
+		const count = { list: 0, details: 0 };
+		const set = {} as Record<Part, (promise: Promise<string>) => void> & {
+			start(change: () => void): void;
+		};
+		const r = mount(ListWithDetails as any, { set, initialPromise: fulfilled('old') });
+		const change = (...parts: Part[]) => {
+			for (const part of parts) {
+				const next = deferred<string>();
+				data.set(`${part} ${++count[part]}`, next);
+				set[part](next.promise);
+			}
+		};
+		return {
+			transition: (...parts: Part[]) => set.start(() => change(...parts)),
+			urgent: (...parts: Part[]) => flushSync(() => change(...parts)),
+			async answer(...names: string[]) {
+				for (const name of names) data.get(name)!.resolve(name);
+				// Content behind a fallback can wait for the reveal budget.
+				await clock.advance(400);
+			},
+			shown: () =>
+				[...r.container.querySelectorAll<HTMLElement>('span')]
+					.filter((span) => span.closest('[style*="none"]') === null)
+					.map((span) => span.textContent)
+					.join(', '),
+			unmount: () => r.unmount(),
+		};
+	}
+
+	it('keeps a transition that starts while the fallback shows', async () => {
+		const page = mountList();
+		page.urgent('list');
+		page.transition('details');
+		await clock.settle();
+		expect(page.shown()).toBe('idle, list loading');
+		await page.answer('list 1', 'details 1');
+		expect(page.shown()).toBe('idle, list 1, details 1');
+		page.unmount();
+	});
+
+	it('ends a transition whose update an urgent one replaced', async () => {
+		const page = mountList();
+		page.transition('details', 'list');
+		await clock.settle();
+		expect(page.shown()).toBe('busy, old, old');
+		page.urgent('list');
+		await clock.settle();
+		for (const name of ['details 1', 'list 1', 'list 2']) await page.answer(name);
+		expect(page.shown()).toBe('idle, list 2, details 1');
+		page.unmount();
+	});
+
+	it('ends a transition that began to wait before the fallback showed', async () => {
+		const page = mountList();
+		page.transition('details');
+		await clock.settle();
+		expect(page.shown()).toBe('busy, old, old');
+		page.urgent('list');
+		await clock.settle();
+		page.urgent('details');
+		await clock.settle();
+		expect(page.shown()).toBe('idle, list loading');
+		await page.answer('list 1');
+		expect(page.shown()).toBe('idle, list 1, details loading');
+		await page.answer('details 2');
+		expect(page.shown()).toBe('idle, list 1, details 2');
+		page.unmount();
+	});
+
+	it('shows the fallback after the timeout and then waits without rendering', async () => {
+		const previousTimeout = getTransitionFallbackTimeout();
+		setTransitionFallbackTimeout(100);
+		const page = mountList();
+		try {
+			page.transition('list', 'details');
+			await clock.advance(50);
+			expect(page.shown()).toBe('busy, old, old');
+			// Each timeout used to start the next one, and the old content stayed.
+			await clock.advance(1_000);
+			expect(page.shown()).toBe('busy, list loading');
+			await page.answer('list 1');
+			expect(page.shown()).toBe('idle, list 1, details loading');
+			await page.answer('details 1');
+			expect(page.shown()).toBe('idle, list 1, details 1');
+		} finally {
+			page.unmount();
+			setTransitionFallbackTimeout(previousTimeout);
+		}
 	});
 });
