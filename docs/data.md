@@ -769,13 +769,11 @@ active. A refresh then could miss an edit made before the source subscribes.
   fails, a valid cached value can still show alongside the error.
   `persist: false` disables restoration.
 - Stale marks survive restarts: each tag and entity keeps when it was last
-  marked. This needs one writer for the partition. Tabs that each have their own
-  store or owner save their marks and feed cursors as one record, and the last
-  save replaces the others, even if it only follows a feed event. A value one
-  tab marked stale and no tab has loaded since can then restore unmarked, until
-  its `fresh` runs out. A shared worker prevents this, see
-  [Cross-tab owner](#cross-tab-owner). Where SharedWorker is missing, as in
-  Chrome on Android, `sharedOwner` gives each tab an owner of its own.
+  marked. Tabs that each have their own store or owner, as with `sharedOwner` in
+  Chrome on Android, save their own marks, and the next start reads them all. A
+  tab that is already open doesn't hear of another one's marks. If it saves such
+  a value again, the value counts as up to date. Only a shared worker prevents
+  that, see [Cross-tab owner](#cross-tab-owner).
 - A changed value saves once `delay` (default 50 ms) passes with no other
   value changing, and never more than ten times `delay` after the first
   change, so a burst of replies or feed events is written once. Other changes,
