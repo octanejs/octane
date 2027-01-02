@@ -1952,7 +1952,8 @@ export function clearChildContent(state: ChildSlot): void {
 						? state.end
 						: (first?.nextSibling ?? null);
 			if (first === after) first = null;
-			let last = first === null ? null : after === null ? parent.lastChild : after.previousSibling;
+			let last: Node | null =
+				first === null ? null : after === null ? parent.lastChild : after.previousSibling;
 			const oldBlock = state.block;
 			const oldList = state.forSlot;
 			const oldHost = state.hostNode;
