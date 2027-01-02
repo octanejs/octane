@@ -351,6 +351,7 @@ import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
 	CURRENT_WARM_EPISODE,
+	storeChanged,
 	ROOT_RENDER_TRANSACTION,
 	ROOT_DISCARD_STAMP,
 	beginRootRender,
@@ -6038,6 +6039,7 @@ function useSyncExternalStoreImpl<T>(
 			journalRootProperty(inst, 'getSnapshot', inst.getSnapshot);
 			inst.getSnapshot = getSnapshot;
 		}
+		if (!Object.is(value, inst.rendered)) storeChanged(CURRENT_BLOCK!);
 		inst.rendered = value;
 		if (!Object.is(value, inst.value) || subscribe !== inst.subscribe) {
 			enqueueStoreSync(inst, value, subscribe);

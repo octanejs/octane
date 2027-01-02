@@ -55,7 +55,7 @@ import {
 	handleResumeError,
 } from './suspense.js';
 import { hydrating } from '../hydration-flag.js';
-import { clearHostTimeout } from '../host-task.js';
+import { clearHostTimeout, setHostTimeout } from '../host-task.js';
 import { INITIAL_ADOPTION_INPUT_CHANGED } from '../hydration-input-control.js';
 import { renderSlice, type RenderSlice } from '../render-slice.js';
 import { EPOCH_CELL } from '../context-epoch.js';
@@ -260,6 +260,7 @@ import {
 	HydrationMismatch,
 } from './hydration.js';
 import {
+	blockRare,
 	RENDER_VALID,
 	RENDER_CHECK_READS,
 	RENDER_INVALID,
@@ -841,12 +842,20 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 			: null;
 	const keptDeferred = block.pendingDeferred;
 	const keptEpoch = QUEUE_REINDEX_EPOCH;
+	const episode: number | undefined = (block as any).__warmEpisode;
+	// What renders now was given nothing new, as far as the components above it know.
+	const repeats = ROOT_SUSPENSE ? RESUME_REPLAY || UNCHANGED_TRY !== null : false;
+	let missedUpdate = false;
 	if (ROOT_SUSPENSE) {
 		if (!continuesParentTree) {
 			if (prevBlock === null && CURRENT_WARM_EPISODE !== 0) {
 				// Resuming a paused slice whose warm episode was restored by
 				// resumePausedTransitions — keep it so deferred children adopt
-				// the warm cache populated on an earlier slice.
+				// the warm cache populated on an earlier slice. A component above
+				// this one can be ahead of the paused boundary (see below): then
+				// its children go on with its number.
+				const above: number | undefined = (block.parentBlock as any)?.__warmEpisode;
+				if (above !== undefined && above > CURRENT_WARM_EPISODE) CURRENT_WARM_EPISODE = above;
 			} else {
 				// A true Suspense retry enters from no ambient block and resumes its saved
 				// episode. A synchronously nested independent root has an ambient block but
@@ -860,6 +869,15 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 		} else if (CURRENT_WARM_EPISODE === 0) {
 			CURRENT_WARM_EPISODE = NEXT_WARM_EPISODE++;
 		}
+		// A replay repeats the last render of each component. The component where an
+		// update began has a higher number than the boundary above it. What the
+		// update did not reach before it suspended has a lower one: it missed the
+		// update, so it renders with new inputs.
+		if (repeats && episode !== undefined) {
+			if (episode > CURRENT_WARM_EPISODE || (block === UNCHANGED_TRY && !RESUME_REPLAY))
+				CURRENT_WARM_EPISODE = episode;
+			else missedUpdate = episode < CURRENT_WARM_EPISODE;
+		}
 		(block as any).__warmEpisode = CURRENT_WARM_EPISODE;
 	}
 	if (effectEventTarget !== null) EFFECT_EVENT_RENDER_TARGET = effectEventTarget;
@@ -871,10 +889,10 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 	// to the old inputs, and a shifted call would otherwise take another call's
 	// thenable. An urgent pass over a queued transition reads committed cells and
 	// leaves the update queued, so it still replays.
-	const replayUpdate = ROOT_SUSPENSE
-		? RESUME_REPLAY && block.pending && keepsTransition === null
-		: false;
-	if (replayUpdate) RESUME_REPLAY = false;
+	const replayUpdate = repeats && block.pending && keepsTransition === null;
+	const enclosingReplay = RESUME_REPLAY;
+	const enclosingTry = UNCHANGED_TRY;
+	if (replayUpdate) endReplay(block);
 	// Cascade coalescing: clear the queued flag now. A block dequeued by flush()
 	// gets re-rendered here; a block reached as a descendant of some OTHER queued
 	// block's cascade is also brought up to date here, so flush() can skip its
@@ -905,8 +923,19 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 			if (EFFECT_EVENT_UPDATES_USED && rare.eventRender !== 0) rare.eventRender++;
 			if (ROOT_SUSPENSE) {
 				rare.thenableIdx = 0;
+				// Negative: nothing has changed since this render began (inputChanged).
+				if (rare.inputChanges !== 0) {
+					if (rare.calmTimer !== undefined) clearHostTimeout(rare.calmTimer);
+					rare.inputChanges =
+						rare.inputChanges < 0 && (block as any).__thenableDone === true
+							? 0
+							: -Math.abs(rare.inputChanges);
+				}
 				const tState = rare.thenables;
-				if (tState !== undefined && (!RESUME_REPLAY || (block as any).__thenableDone === true)) {
+				if (
+					tState !== undefined &&
+					(!RESUME_REPLAY || missedUpdate || (block as any).__thenableDone === true)
+				) {
 					if (tState.length !== 0) tState.length = 0;
 					rare.batchThenables = undefined;
 				}
@@ -922,6 +951,13 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 		const depsVerified = block.$$ctxDepsEpoch === EPOCH_CELL.value;
 		const direct = block.$$ctxDirect;
 		if (direct !== null) {
+			if (
+				repeats &&
+				!replayUpdate &&
+				!depsVerified &&
+				CONTEXT_DEPENDENCIES.directChanged(block, episode)
+			)
+				inputChanged(block);
 			// Native refreshes retain Hydrate props. Save context invalidation before
 			// replacing its reads so memo-wrapped boundaries cannot preserve stale HTML.
 			const state = block.slots[0] as HydrateSlot | undefined;
@@ -1125,7 +1161,8 @@ export function renderBlockInner(block: Block, replay: boolean): true | undefine
 		CURRENT_EFFECT_REACHED = prevEffectReached;
 		CURRENT_SCOPE = prevScope;
 		CURRENT_BLOCK = prevBlock;
-		if (replayUpdate) RESUME_REPLAY = true;
+		RESUME_REPLAY = enclosingReplay;
+		UNCHANGED_TRY = enclosingTry;
 		try {
 			if (NATIVE_READ_DRIVER)
 				NATIVE_READ_DRIVER.endRender(
@@ -1739,6 +1776,68 @@ export function activateHydrateBoundary(state: HydrateSlot): void {
  * renders, so only bodies with unchanged inputs replay.
  */
 export let RESUME_REPLAY = false;
+
+/**
+ * The content of a waiting `@try` while an update renders it again that does not
+ * change what it was given. The `@try` keeps its number: what this render does not
+ * reach has missed nothing. Null below a component with new inputs of its own.
+ */
+let UNCHANGED_TRY: Block | null = null;
+
+/**
+ * `block` has new inputs of its own, so nothing below it is replayed. Its new
+ * number says so again when a later slice or retry reaches the rest.
+ */
+function endReplay(block: Block): void {
+	RESUME_REPLAY = false;
+	UNCHANGED_TRY = null;
+	(block as any).__warmEpisode = CURRENT_WARM_EPISODE = NEXT_WARM_EPISODE++;
+}
+
+/**
+ * A store or a context gave `block` another value, and no update from above told it.
+ * In a replay it asks for new data then. After three answers in a row that came too
+ * late, something may change all the time, such as a clock: it shows what it has.
+ */
+function inputChanged(block: Block): void {
+	if (RESUME_REPLAY) {
+		const rare = blockRare(block);
+		rare.inputChanges = Math.abs(rare.inputChanges) + 1;
+		if (rare.inputChanges > 3) {
+			atCommit(renderWhenCalm, block);
+			return;
+		}
+	}
+	endReplay(block);
+}
+
+// A clock that ticks every second still renders the component first.
+const CALM_MS = 1000;
+
+/**
+ * `block` shows old data for its new inputs. The next change renders it again. If none
+ * comes for a second, nothing else would.
+ */
+function renderWhenCalm(block: Block): void {
+	const rare = block.rare!;
+	const clear = () => clearHostTimeout(rare.calmTimer);
+	if (rare.calmTimer === undefined) (block.cleanups ??= []).push(clear);
+	else clear();
+	rare.calmTimer = setHostTimeout(() => scheduleRender(block), CALM_MS);
+}
+
+/**
+ * An external store gave `block` another value. A component that never appeared has no
+ * subscription, so no update told it.
+ */
+export function storeChanged(block: Block): void {
+	if (
+		RESUME_REPLAY ||
+		(UNCHANGED_TRY !== null &&
+			!((block as any).__warmEpisode > (block.parentBlock as any)?.__warmEpisode))
+	)
+		inputChanged(block);
+}
 
 /**
  * Commit recorded host sources in the Scope that rendered them, so handler
@@ -3022,7 +3121,11 @@ export function attemptHiddenReveal(
 	// which renders from the outermost hidden primary. Invalidate the path to it,
 	// as renderVisibleTry does, or an equal-props memo bails above the updated
 	// Block. The invalid status outlives a retry that suspends or is deferred.
-	if (source !== undefined) invalidateRender(source, effectiveState.tryBlock);
+	if (source !== undefined) {
+		invalidateRender(source, effectiveState.tryBlock);
+		// What is below it misses the update if this render stops before it.
+		if (reason === 'update') (source as any).__warmEpisode = NEXT_WARM_EPISODE++;
+	}
 	// An update or new inputs can change what each component below asks for. This
 	// render can suspend before it reaches them, and the next one is a replay.
 	if (reason === 'update' ? source !== undefined : reason === 'parent' && !RESUME_REPLAY)
@@ -3175,7 +3278,12 @@ function attemptHiddenRevealInner(
 	}
 	if (ROOT_RENDER_TRANSACTION !== null && !ROOT_RENDER_ROLLBACK) journalRootReveal(state);
 	const effectDeps = EFFECT_HOOKS ? snapshotSubtreeEffectDeps(tryBlock) : null;
-	if (reason === 'parent' && !RESUME_REPLAY && !state.hasResolved) {
+	if (
+		reason === 'parent' &&
+		(!RESUME_REPLAY ||
+			(tryBlock as any).__warmEpisode < (state.parentBlock as any).__warmEpisode) &&
+		!state.hasResolved
+	) {
 		// A completed speculative retry still is not a mount. New props must
 		// initialize state/ref/memo/reducer hooks from the current inputs. Keep
 		// promise replays and updates from inside the primary intact: discarding
@@ -3228,6 +3336,8 @@ function attemptHiddenRevealInner(
 	const previousCapture = WIP_CAPTURE;
 	const refDetachCheckpoint = refDetachQueue.length;
 	WIP_CAPTURE = hiddenCapture;
+	const enclosingTry = UNCHANGED_TRY;
+	if (reason === 'update') UNCHANGED_TRY = tryBlock;
 	let didThrow = false;
 	let thrown: unknown = null;
 	try {
@@ -3237,6 +3347,7 @@ function attemptHiddenRevealInner(
 		thrown = err;
 	} finally {
 		WIP_CAPTURE = previousCapture;
+		UNCHANGED_TRY = enclosingTry;
 	}
 	refDetachQueue.splice(refDetachCheckpoint);
 	if (didThrow) {
@@ -3261,7 +3372,7 @@ function attemptHiddenRevealInner(
 			hiddenCapture,
 			effectDeps,
 			stagesHeldTransition,
-			retryOnly,
+			reason,
 			hiddenActivity,
 			refreshPending,
 			unwindMark,
@@ -3422,13 +3533,15 @@ function wrapHiddenRevealSlice(
 	hiddenCapture: OffscreenCapture,
 	effectDeps: ReturnType<typeof snapshotSubtreeEffectDeps>,
 	stagesHeldTransition: boolean,
-	retryOnly: boolean,
+	reason: 'update' | 'parent' | 'retry',
 	hiddenActivity: ActivitySlot | null,
 	refreshPending: boolean,
 	unwindMark: number,
 ): void {
+	const retryOnly = reason === 'retry';
 	let prevCapture: OffscreenCapture | null = null;
 	let prevReplay = false;
+	let prevTry: Block | null = null;
 	let sliceRefDetachCheckpoint = 0;
 	let finished = false;
 	// Keep state.hiddenDom reflecting the still-hidden committed DOM between host
@@ -3464,6 +3577,8 @@ function wrapHiddenRevealSlice(
 			WIP_CAPTURE = hiddenCapture;
 			prevReplay = RESUME_REPLAY;
 			if (retryOnly) RESUME_REPLAY = true;
+			prevTry = UNCHANGED_TRY;
+			if (reason === 'update') UNCHANGED_TRY = tryBlock;
 			sliceRefDetachCheckpoint = refDetachQueue.length;
 		},
 		() => {
@@ -3473,6 +3588,7 @@ function wrapHiddenRevealSlice(
 					state.hiddenDom = pausedHidden;
 			}
 			RESUME_REPLAY = prevReplay;
+			UNCHANGED_TRY = prevTry;
 		},
 		() => {
 			finished = true;

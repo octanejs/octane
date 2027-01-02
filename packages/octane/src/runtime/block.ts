@@ -399,6 +399,10 @@ export interface BlockRare {
 	// Fetch-tree warming cache for this render episode.
 	warmCache: Map<HookSlot, WarmEntry[]> | undefined;
 	warmCacheEpisode: number | undefined;
+	// How many answers in a row came after a store or a context had changed (inputChanged).
+	inputChanges: number;
+	// Renders this Block again when nothing else does (renderWhenCalm).
+	calmTimer: unknown;
 	// Nested-update loop guard for updates scheduled from commit callbacks
 	// (effects, refs, store checks), scoped to one externally-started update
 	// chain: its chain id, update count, and a pending maximum-depth error. A
@@ -437,6 +441,8 @@ export function blockRare(block: Block): BlockRare {
 		batchThenables: undefined,
 		warmCache: undefined,
 		warmCacheEpisode: undefined,
+		inputChanges: 0,
+		calmTimer: undefined,
 		updateChain: -1,
 		updateCount: 0,
 		updateError: false,
