@@ -154,6 +154,16 @@ describe('expandSeo', () => {
 		);
 	});
 
+	it('resolves a mixed-case canonical override as the only canonical link', () => {
+		const attrs = { rel: 'Canonical', href: '/Post' };
+		const merged = mergeDescriptors([
+			...expandSeo({ canonical: '/default' }),
+			{ tag: 'link', key: linkKey(attrs), attrs },
+		]);
+		const links = applyConfig(merged, { site: 'https://x.dev' }).filter((d) => d.tag === 'link');
+		expect(links.map((d) => d.attrs)).toEqual([{ rel: 'Canonical', href: 'https://x.dev/Post' }]);
+	});
+
 	it('keeps multiple images rather than collapsing them', () => {
 		const out = expandSeo({ openGraph: { images: ['/a.png', '/b.png'] } });
 		const merged = mergeDescriptors(out);
