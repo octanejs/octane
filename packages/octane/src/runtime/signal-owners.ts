@@ -840,8 +840,9 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 			// block has a body; linkAuthoredChildren records children that render
 			// inline in another scope.
 			const author = CHILDREN_SIGNAL_OWNERS_USED
-				? childrenAuthor(
-						scope.hooks?.get(CHILDREN_SIGNAL_OWNER) ?? (scope as Block).body,
+				? authorOwner(
+						scope.hooks?.get(CHILDREN_SIGNAL_OWNER) ??
+							((scope as Block).body as any)?.[CHILDREN_SIGNAL_OWNER],
 						documentOwner,
 					)
 				: undefined;
@@ -868,12 +869,11 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 	return owner;
 }
 
-/** The recorded owner can be any owner, and only a renderer of this document links. */
-function childrenAuthor(
-	children: any,
+/** The recorded author can be any owner, and only a renderer of this document links. */
+function authorOwner(
+	author: any,
 	documentOwner: SignalOwner,
 ): SignalRendererOwnerIdentity | undefined {
-	let author = children?.[CHILDREN_SIGNAL_OWNER];
 	// Children marked in a deferred frame recorded its scope (deferredOwnerToken).
 	if (author instanceof ScopeImpl || author instanceof BlockImpl) author = scopeSignalOwner(author);
 	return author?.documentOwner === documentOwner ? author : undefined;
@@ -883,19 +883,24 @@ function childrenAuthor(
  * A context provider or an inline Hydrate boundary renders its children in its
  * own scope and declares nothing itself, so its owner links to their author's.
  * Returned JSX evaluates `props.children` when it is read, so the owner must not
- * read it to find that author: the renderer records the children it was given.
+ * read it to find that author: the renderer records the children's author.
  * A signal read during that evaluation has created the scope's owner already.
  */
 export function linkAuthoredChildren(scope: Scope, children: any): void {
-	const author = children[CHILDREN_SIGNAL_OWNER];
 	const owner = scope.signalOwner;
+	let author = children[CHILDREN_SIGNAL_OWNER];
 	// Children evaluated in this scope recorded the scope itself.
-	if (author == null || author === scope || author === owner) return;
-	ensureHooks(scope).set(CHILDREN_SIGNAL_OWNER, children);
-	if (!owner) return;
-	const enclosing = childrenAuthor(children, owner.documentOwner);
-	if (enclosing !== undefined)
-		(owner as { enclosingOwner?: SignalRendererOwnerIdentity }).enclosingOwner = enclosing;
+	if (author === null || author === scope || author === owner) author = undefined;
+	const previous = scope.hooks?.get(CHILDREN_SIGNAL_OWNER);
+	if (author === previous) return;
+	// A dropped render leaves the children that stay with their own author.
+	journalUndo(() => ensureHooks(scope).set(CHILDREN_SIGNAL_OWNER, previous));
+	ensureHooks(scope).set(CHILDREN_SIGNAL_OWNER, author);
+	const enclosing = owner ? authorOwner(author, owner.documentOwner) : undefined;
+	if (enclosing === undefined) return;
+	const identity = owner as { enclosingOwner?: SignalRendererOwnerIdentity };
+	journalRootProperty(identity, 'enclosingOwner', identity.enclosingOwner);
+	identity.enclosingOwner = enclosing;
 }
 
 /** The scope a deferred owner frame stands for (deferScopeSignalOwner). */

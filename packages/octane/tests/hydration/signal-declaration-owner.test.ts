@@ -214,6 +214,12 @@ async function mountClient(
 		flush: () => client.act(() => clock.advance(0)),
 		update: (next: Record<string, unknown>) =>
 			client.flushSync(() => root.render(module.App, { ...PROPS, load, ...props, ...next })),
+		transition: (next: Record<string, unknown>) =>
+			client.act(() =>
+				client.startTransition(() =>
+					root.render(module.App, { ...PROPS, load, ...props, ...next }),
+				),
+			),
 		unmount: () => {
 			root.unmount();
 			scope?.dispose();
@@ -1609,6 +1615,54 @@ export function App(props) ${markup}`;
 				await view.settle('ready');
 				expect(view.texts()).toEqual(['ready']);
 				expect(view.requests).toHaveLength(1);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
+
+	// A handle from a prop belongs to the component whose template uses it: Page
+	// for its own children, App for the children it gives to Page.
+	it.each(MODES)(
+		'writes the signal of the children on the page while others wait to replace them ($name)',
+		async (mode) => {
+			const view = await mountClient(
+				`import { createContext, use } from 'octane';
+import { signal$ } from 'octane/signals';
+const Theme = createContext('none');
+function Tabs(props) {
+ return <Theme value="a">{props.next ? props.other : props.children}</Theme>;
+}
+function Wait(props) @{ const value = use(props.next); <i>{value as string}</i> }
+function Page(props) @{
+ <Tabs next={props.next} other={props.children}>
+  <b>page</b>
+  @if (props.show) {
+   <button onClick={() => props.count$.set(props.count$.get() + 1)}><output>{props.count$.get() as string}</output></button>
+  }
+ </Tabs>
+}
+export function App(props) @{
+ const count$ = signal$(3);
+ @try {
+  <section>
+   <Page next={props.next} show={props.show} count$={count$}><b>app</b>@if (props.hide) { <i>app</i> }</Page>
+   @if (props.next) { <Wait next={props.next} /> }
+  </section>
+ } @pending { <i>waiting</i> }
+}`,
+				mode,
+			);
+			try {
+				view.click('button');
+				expect(view.texts()).toEqual(['4']);
+				await view.transition({ next: new Promise(() => {}) });
+				expect(view.texts()).toEqual(['4']);
+				view.click('button');
+				expect(view.texts()).toEqual(['5']);
+				view.update({});
+				view.click('button');
+				expect(view.texts()).toEqual(['6']);
 			} finally {
 				view.unmount();
 			}
