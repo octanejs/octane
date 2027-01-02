@@ -26,6 +26,11 @@ const viteOutput = resolve(appRoot, 'dist-vite');
 const rsbuildOutput = resolve(appRoot, 'dist-rsbuild');
 const rspackOutput = resolve(appRoot, 'dist-rspack');
 
+// The suite shows stderr if this process fails or runs out of time, so the last
+// line tells where it stopped.
+const started = performance.now();
+const step = (name) => console.error(`${Math.round(performance.now() - started)} ms: ${name}`);
+
 async function compileRspack(config) {
 	const compiler = rspack(config);
 	return new Promise((resolveCompilation, reject) => {
@@ -62,6 +67,7 @@ function isSelfAcceptingWebpackModule(source) {
 	].some(([, binding]) => source.includes(`${binding}.accept()`));
 }
 
+step('Vite build');
 const viteResult = await viteBuild({
 	root: appRoot,
 	configFile: false,
@@ -85,6 +91,7 @@ const viteRenderedThreeModules = [
 	),
 ].sort();
 
+step('Rsbuild build');
 const rsbuild = await createRsbuild({
 	cwd: appRoot,
 	rsbuildConfig: {
@@ -95,6 +102,7 @@ const rsbuild = await createRsbuild({
 });
 await rsbuild.build();
 
+step('Rspack build');
 const rspackStats = await compileRspack({
 	context: appRoot,
 	mode: 'development',
@@ -127,3 +135,4 @@ console.log(
 			viteRenderedThreeModules,
 		}),
 );
+step('done, waiting for the process to exit');

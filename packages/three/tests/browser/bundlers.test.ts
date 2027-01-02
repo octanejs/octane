@@ -89,6 +89,9 @@ beforeAll(async () => {
 	const { stdout } = await execFileAsync(process.execPath, [buildHelper, stagedRoot], {
 		cwd: stagedRoot,
 		maxBuffer: 20 * 1024 * 1024,
+		// Ends before the hook does, so that the error can say which build hung.
+		timeout: 150_000,
+		killSignal: 'SIGKILL',
 	});
 	const evidenceLine = stdout.split('\n').findLast((line) => line.startsWith(buildEvidenceMarker));
 	if (evidenceLine === undefined) {
