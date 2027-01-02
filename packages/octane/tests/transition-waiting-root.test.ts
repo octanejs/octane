@@ -99,6 +99,18 @@ describe('a transition that starts while the whole page waits for data', () => {
 		}
 	});
 
+	it('shows the newest search when the data of the page arrives last', async () => {
+		const { remote, answer, text, unmount } = open(CardPage);
+		await act(() => {});
+		await act(() => flushSync(() => remote.set.tab('second')));
+		await act(() => remote.set.left('left'));
+		await act(() => flushSync(() => remote.set.tab('third')));
+		await act(() => answer('third'));
+		await act(() => answer('left'));
+		expect(text()).toBe('idle, third, third data, left data, count 1, card none');
+		unmount();
+	});
+
 	it('ends, when the data of the page arrives before that of the search and of a card', async () => {
 		const { remote, answer, text, unmount } = open(CardPage);
 		await act(() => {});

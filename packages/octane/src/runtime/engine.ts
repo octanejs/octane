@@ -1651,9 +1651,11 @@ export function commitRootRenders(): void {
 				const deferredNativeAcceptance =
 					capture !== null && acceptNativeCapture(capture, owner, true);
 				if (HOOK_CELLS_USED && transaction.cells !== null) commitHookCells(transaction.cells);
-				if (TRANSITION_ROOT_DRIVER && transaction.batches !== null) {
-					// This transition can have brought, or removed, what another one waits for.
+				// What commits can bring, or remove, what a transition waits for. An update woke it when
+				// it was made, but a root that waited only commits it now.
+				if (transaction.rootRequest || transaction.batches !== null)
 					TRANSITION_SUSPENSE_DRIVER?.wake(owner);
+				if (TRANSITION_ROOT_DRIVER && transaction.batches !== null) {
 					// Values dropped rounds created were for work that has now committed.
 					if (!TRANSITION_SUSPENSE_DRIVER?.waitsAt(null))
 						TRANSITION_HARVEST = TRANSITION_CELL_HARVEST = null;
