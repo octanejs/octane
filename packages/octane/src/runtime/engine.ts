@@ -6527,6 +6527,7 @@ export function makeRoot(
 		// epoch tracks only real bumps; kept here because src/react is out of
 		// scope and the catch-all also covers unknown external bumpers.
 		if (CONTEXT_USED) bumpContextEpoch();
+		if (TRANSITION_ROOT_DRIVER && TRANSITION_ROOT_DRIVER.requestWaits(renderOwner)) return;
 		// Same component as the live root (incl. a just-hydrated root): update
 		// props in place and schedule. This is a NORMAL client render — `hydrating`
 		// is already false, so renderBlock reuses the adopted DOM, not rebuilds it.
