@@ -419,7 +419,8 @@ export function registeredEnqueueInlineCaughtError(
 		parked = null;
 		if (!reportsCatch(state, block)) return;
 		const hidden = owner ?? findScheduledVisibilityOwner(block, true);
-		if (hidden !== null) {
+		// If the error of a cleanup has replaced this arm already, its own cleanups have run.
+		if (hidden !== null && !block.disposed) {
 			if (!cleanupRegistered) {
 				cleanupRegistered = true;
 				// A child can be replaced while its hidden owner stays alive. Release
@@ -456,7 +457,7 @@ export function registeredPublishInlineCaughtErrorReports(
 		const report = reports[i];
 		if (!reportsCatch(report.state, report.block)) continue;
 		const hidden = findScheduledVisibilityOwner(report.block, true);
-		if (hidden !== null) {
+		if (hidden !== null && !report.block.disposed) {
 			report.resume();
 			continue;
 		}

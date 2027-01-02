@@ -407,6 +407,7 @@ export interface BlockRare {
 	updateChain: number;
 	updateCount: number;
 	// It's an object if a @catch resets itself without end: `cause` is the error it can't get rid of.
+	// Or the error itself, if the render that threw it was dropped.
 	updateError: boolean | { cause: unknown };
 	// useEffectEvent updates publish only for the latest render of this Block that
 	// completed: `eventRender` versions each render attempt and `eventCommitted`

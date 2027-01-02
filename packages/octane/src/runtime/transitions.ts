@@ -101,6 +101,8 @@ import {
 	ensureHooks,
 	missingSlot,
 	CUE_RENDERS,
+	queueHookUpdate,
+	registerHookCleanup,
 	latestHookValue,
 	inInactiveSubtree,
 } from './hooks.js';
@@ -1253,7 +1255,7 @@ export function queueTransitionUpdate(
 	cell: QueuedCell,
 	batch: TransitionActionBatch,
 	block: Block,
-	type: 'state' | 'reducer' | 'action-state',
+	type: 'state' | 'reducer' | 'action-state' | 'transition-pending',
 	slot: HookSlot,
 ): void {
 	let into = joinTransition(batch, block.idState.renderOwner);
@@ -3020,8 +3022,21 @@ export const startStoreTransition = /* @__PURE__ */ signalPendingEntry((update: 
 	runTransition(update, undefined, true),
 );
 
-export interface TransitionHookSlot {
+export interface TransitionHookSlot extends QueuedCell {
+	/** The error that the component throws (queueTransitionError). */
+	value: { value: unknown } | undefined;
+	/** An error that hasn't shown yet. */
+	error: { value: unknown } | undefined;
+	/** How often it has started. Only the newest Action's error shows. */
+	starts: number;
+	/** Its callback is running. */
+	calls: boolean;
+	/** How many of its Actions haven't settled. */
+	actions: number;
+	/** An error that still waits when the component goes is logged. */
+	logs: boolean;
 	isPending: boolean;
+	scope: Scope;
 	block: Block;
 	/**
 	 * Action batches this hook started or was re-held into that have not
@@ -3037,19 +3052,44 @@ export interface TransitionHookSlot {
 	joined: TransitionActionBatch | null;
 	/** Profile-build-only hook source; the assignment is erased in normal bundles. */
 	profileSlot?: HookSlot;
-	error?: { value: unknown } | undefined;
 	start: (fn: () => void | Promise<unknown>) => void;
 	publish: (pending: boolean, batch?: TransitionActionBatch) => void;
 }
 
 export function reportTransitionError(error: unknown, hook?: TransitionHookSlot): void {
-	if (hook !== undefined && !hook.block.disposed) {
+	if (TRANSITION_HOOK_DRIVER && hook !== undefined && !hook.block.disposed) {
 		// Hook-started Actions belong to their rendering owner. Re-enter its
 		// ordinary error path so boundary/root recovery and reporting happen at
-		// the same publication point as other render failures.
-		hook.error = { value: error };
-		scheduleRender(hook.block);
+		// the same publication point as other render failures. A transition of
+		// its own, so other Actions that still run don't hold it back.
+		const batch = createTransitionActionBatch();
+		TRANSITION_HOOK_DRIVER.queueError(batch, hook, { value: error });
+		TRANSITION_HOOK_DRIVER.add(batch, hook);
+		TRANSITION_HOOK_DRIVER.publish(batch);
+		batch.closed = true;
+		flushTransitionActionBatchIfReady(batch);
+		queueTransitionFall(batch, undefined);
 	} else reportListenerError(error);
+}
+
+/**
+ * The component throws the error when it renders. If a new start replaces the
+ * error before that, or the component goes, it goes to the console.
+ */
+export function queueTransitionError(
+	batch: TransitionActionBatch,
+	hook: TransitionHookSlot,
+	error: { value: unknown } | undefined,
+): void {
+	if (hook.error !== undefined) console.error(hook.error.value);
+	hook.error = error;
+	queueHookUpdate(hook, hook.block, batch, error, 'transition-pending', hook.profileSlot!);
+	if (hook.logs) return;
+	hook.logs = true;
+	registerHookCleanup(hook.scope, () => {
+		if (hook.error !== undefined) console.error(hook.error.value);
+		hook.error = undefined;
+	});
 }
 
 // ---------------------------------------------------------------------------

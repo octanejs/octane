@@ -13,6 +13,7 @@ import {
 } from './_fixtures/svg-title-hoist.tsrx';
 
 const FIXTURE = 'packages/octane/tests/_fixtures/svg-title-hoist.tsrx';
+const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 const server = loadServerFixture(FIXTURE);
 
 function moveServerHeadElement(element: Element): void {
@@ -420,14 +421,16 @@ describe.each([
 	['tsx', false],
 	['tsx', true],
 ] as const)('head elements in an expression (.%s, dev: %s)', (extension, dev) => {
-	const component = (head: string, body: string) =>
-		extension === 'tsx' ? `function ${head} { return ${body}; }` : `function ${head} @{ ${body} }`;
+	const component = (head: string, body: string, returned = extension === 'tsx') =>
+		returned ? `function ${head} { return ${body}; }` : `function ${head} @{ ${body} }`;
 
-	function load(page: string) {
-		const source = `${component('Frame({ children })', '<section>{children}</section>')}
+	function load(page: string, returned?: boolean) {
+		const source = `import { Activity, Fragment } from 'octane';
+${component('Frame({ children })', '<section>{children}</section>')}
 ${component('Icon({ children })', '<svg>{children}</svg>')}
 ${component('Slot({ value })', '<section>{value}</section>')}
-export ${component('App({ title })', page)}`;
+${component('Html({ children })', '<foreignObject><p>{children}</p></foreignObject>')}
+export ${component('App({ title })', page, returned)}`;
 		const module = (mode: 'client' | 'server') =>
 			loadCompiledFixtureSource(source, {
 				id: `head-expression.${extension}`,
@@ -513,6 +516,173 @@ export ${component('App({ title })', page)}`;
 		const mounted = mount(client, { title: 'one' });
 		expect(mounted.find('svg > title').textContent).toBe('one');
 		expect(mounted.find('svg > title').namespaceURI).toBe('http://www.w3.org/2000/svg');
+		mounted.unmount();
+	});
+
+	function expectInSvg({ client, server }: ReturnType<typeof load>, count: number) {
+		const expected = (value: string) =>
+			[value, `${value}!`].slice(0, count).map((text) => [false, text, SVG_NAMESPACE]);
+		const actual = () =>
+			headElements().map((entry, i) => [...entry, findHeadElements()[i].namespaceURI]);
+
+		const mounted = mount(client, { title: 'one' });
+		expect(actual()).toEqual(expected('one'));
+		mounted.update(client, { title: 'two' });
+		expect(actual()).toEqual(expected('two'));
+		mounted.unmount();
+
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		container.innerHTML = ServerRT.renderToString(server, { title: 'one' }).html;
+		const elements = Array.from(container.querySelectorAll('*'));
+		const root = hydrateRoot(container, client, { title: 'one' });
+		flushSync(() => {});
+		expect(Array.from(container.querySelectorAll('*'))).toEqual(elements);
+		expect(actual()).toEqual(expected('one'));
+		root.unmount();
+		container.remove();
+	}
+
+	// An svg keeps its own <title>, <meta> and <link>, whoever builds the row.
+	it.each([
+		['a <title>', '<title key={t}>{t}</title>'],
+		['a <Fragment>', '<Fragment key={t}><title>{t}</title><g /></Fragment>'],
+		['an <a>', '<a key={t}><title>{t}</title></a>'],
+		['a <link>', '<link key={t} rel="next" href={t} />'],
+	])('keeps rows of %s in the SVG of the same component', (_name, row) => {
+		const list = `{[title, title + '!'].map((t) => ${row})}`;
+		expectInSvg(load(`<main><svg>${list}<g /></svg></main>`), 2);
+		expectInSvg(load(`<main><svg><g>${list}</g></svg></main>`), 2);
+	});
+
+	// Between tags, a directive is plain text in a `.tsx` file.
+	if (extension === 'tsrx') {
+		it.each([
+			['@for', `@for (const t of [title, title + '!']; key t) { <title>{t}</title> }`, 2],
+			['@if', `@if (title) { ${title} }`, 1],
+			['@else', `@if (!title) { <g /> } @else { ${title} }`, 1],
+			['@switch', `@switch (title) { @case '': { <g /> } @default: { ${title} } }`, 1],
+			['@try', `@try { ${title} } @catch (e) { <g /> }`, 1],
+			['<Activity>', `<Activity mode="visible">${title}</Activity>`, 1],
+		])('keeps the title of a returned %s in the SVG', (_name, directive, count) => {
+			expectInSvg(load(`<main><svg>${directive}</svg></main>`, true), count);
+		});
+
+		it('leaves the namespace to a component between the SVG and a directive', () => {
+			const { client } = load(
+				`<svg><Html>@if (title) { <a id="link"><title>{title}</title></a> }</Html></svg>`,
+				true,
+			);
+			const mounted = mount(client, { title: 'one' });
+			expect(mounted.find('#link').namespaceURI).toBe('http://www.w3.org/1999/xhtml');
+			expect(headElements()).toEqual([[true, 'one']]);
+			mounted.unmount();
+		});
+	}
+
+	it.each([
+		['a <foreignObject>', `<foreignObject key={t}><title>{t}</title></foreignObject>`],
+		['a <div> in it', `<foreignObject key={t}><div><title>{t}</title></div></foreignObject>`],
+	])('hoists the title of a row with %s', (_name, row) => {
+		const { client } = load(`<svg>{[title].map((t) => ${row})}</svg>`);
+		const mounted = mount(client, { title: 'one' });
+		expect(headElements()).toEqual([[true, 'one']]);
+		mounted.unmount();
+	});
+
+	// The text of a formula holds HTML, so only the runtime knows where a row belongs.
+	it.each(['b', 'button'])('renders a row of <%s> in the text of a formula', (tag) => {
+		const row = `{[title].map((t) => <${tag} key={t} id="row">{t}</${tag}>)}`;
+		const { client } = load(`<math><mtext>${row}</mtext></math>`, true);
+		const mounted = mount(client, { title: 'one' });
+		expect(mounted.find('mtext > #row').namespaceURI).toBe('http://www.w3.org/1999/xhtml');
+		mounted.unmount();
+	});
+
+	// The HTML parser ends the svg at these tags, so they can't come from an svg template.
+	it.each(['div', 'p', 'meta'])('renders a row in an SVG that starts with <%s>', (tag) => {
+		const { client } = load(`<svg>{[title].map((t) => <${tag} key={t} id="row" />)}</svg>`);
+		const mounted = mount(client, { title: 'one' });
+		expect(mounted.find('svg > #row').localName).toBe(tag);
+		mounted.unmount();
+	});
+
+	// The same deeper in the row. In these three elements HTML is allowed.
+	it.each([
+		['div in it', '<a key={t} id="row"><div><title>{t}</title></div></a>', 'div > title'],
+		['meta in it', '<a key={t} id="row"><meta name="m" content={t} /></a>', 'meta'],
+		['font with a color in it', '<a key={t} id="row"><font color="red">{t}</font></a>', 'font'],
+		['div in a fragment in it', '<a key={t} id="row"><g /><><div>{t}</div></></a>', 'g + div'],
+		['div in a <desc>', '<g key={t} id="row"><desc><div>{t}</div></desc></g>', 'desc > div'],
+		['div in HTML', '<g key={t} id="row"><foreignObject><div>{t}</div></foreignObject></g>', 'div'],
+	])('renders a row in an SVG with a %s', (_name, row, inside) => {
+		const { client } = load(`<svg>{[title].map((t) => ${row})}</svg>`);
+		const mounted = mount(client, { title: 'one' });
+		expect(mounted.find(`svg > #row ${inside}`)).not.toBe(null);
+		expect(headElements().filter(([hoisted]) => hoisted)).toEqual([]);
+		mounted.unmount();
+	});
+
+	// These are built on their own, so the template of the row has no HTML in it.
+	it.each([
+		['a <div> with a key', '<div key="html">{t}</div>'],
+		['a <Fragment> with a key', '<Fragment key="html"><div>{t}</div></Fragment>'],
+		['a list in a <p>', '<p><ul><li>{t}</li></ul></p>'],
+	])('keeps a row in an SVG with %s', (_name, content) => {
+		const row = `<a key={t} id="row"><circle r="4" />${content}</a>`;
+		const { client } = load(`<svg>{[title].map((t) => ${row})}</svg>`);
+		const mounted = mount(client, { title: 'one' });
+		expect(mounted.find('svg > #row').namespaceURI).toBe(SVG_NAMESPACE);
+		expect(mounted.find('#row > circle').namespaceURI).toBe(SVG_NAMESPACE);
+		expect(mounted.find('#row').textContent).toBe('one');
+		mounted.unmount();
+	});
+
+	// The HTML parser would take these apart, so the compiler builds them one by one.
+	describe.each([
+		['a list in a <p>', '<p><ul><li>{t}</li></ul></p>', 'p > ul > li'],
+		['a <div> in a <p>', '<p><div>{t}</div></p>', 'p > div'],
+		['a table without a <tbody>', '<table><tr><td>{t}</td></tr></table>', 'table > tr > td'],
+		['a button in a button', '<div><button><button>{t}</button></button></div>', 'button > button'],
+		['a <div> in a <Fragment>', '<Fragment><div>{t}</div></Fragment>', 'div'],
+	])('a row in an SVG with %s', (_name, content, inside) => {
+		const row = `<a key={t} id="row">${content}</a>`;
+		const shown = `@if (title) { ${row.replace(' key={t}', '').replace('{t}', '{title}')} }`;
+		it.each([
+			['a list', `{[title].map((t) => ${row})}`, undefined],
+			// Between tags, a directive is plain text in a `.tsx` file.
+			...(extension === 'tsrx'
+				? ([
+						['a returned @for', `@for (const t of [title]; key t) { ${row} }`, true],
+						['a returned @if', shown, true],
+						['@if', shown, false],
+					] as const)
+				: []),
+		])('renders in %s', (_place, list, returned) => {
+			const { client } = load(`<svg>${list}</svg>`, returned);
+			const mounted = mount(client, { title: 'one' });
+			expect(mounted.find(`svg > #row ${inside}`).textContent).toBe('one');
+			mounted.update(client, { title: 'two' });
+			expect(mounted.find(`svg > #row ${inside}`).textContent).toBe('two');
+			expect(mounted.find('svg').textContent).toBe('two');
+			mounted.unmount();
+		});
+	});
+
+	// The parser keeps a <font> in the svg if it sees no color, face or size.
+	it.each([
+		['no attribute', '<a key={t} id="row"><font>{t}</font></a>'],
+		['another attribute', '<a key={t} id="row"><font class="big">{t}</font></a>'],
+		['a color that is set later', '<a key={t} id="row"><font color={t}>{t}</font></a>'],
+		[
+			'a color after a spread',
+			'<a key={t} id="row"><font {...{ id: t }} color="red">{t}</font></a>',
+		],
+	])('keeps a row in an SVG with a <font> with %s', (_name, row) => {
+		const { client } = load(`<svg>{[title].map((t) => ${row})}</svg>`);
+		const mounted = mount(client, { title: 'one' });
+		expect(mounted.find('svg > #row').namespaceURI).toBe('http://www.w3.org/2000/svg');
+		expect(mounted.find('#row > font').namespaceURI).toBe('http://www.w3.org/2000/svg');
 		mounted.unmount();
 	});
 
