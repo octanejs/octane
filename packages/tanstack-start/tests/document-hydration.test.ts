@@ -1,15 +1,16 @@
 import { act, flushSync, hydrateRoot } from 'octane';
 import { renderToString } from 'octane/server';
 import { JSDOM } from 'jsdom';
+import { hydrate } from '@tanstack/router-core/ssr/client';
 import { attachRouterServerSsrUtils } from '@tanstack/router-core/ssr/server';
-import { renderRouterToString } from '@octanejs/tanstack-router/ssr/server';
+import { renderRouterToStream, renderRouterToString } from '@octanejs/tanstack-router/ssr/server';
 import { StartClient } from '@octanejs/tanstack-start/client';
 import { expect, it, vi } from 'vitest';
 import { StartClient as CompiledStartClient } from '@octanejs/tanstack-start/compiled/client';
-import { makeDocumentRouter as makeCompiledDocumentRouter } from './_fixtures/document-hydration-compiled.tsrx';
+import * as compiledFixture from './_fixtures/document-hydration-compiled.tsrx';
 // @ts-expect-error the shared fixture plugin compiles the router graph for the server
 import * as compiledServer from './_fixtures/document-hydration-compiled.tsrx?octane-ssr';
-import { makeDocumentRouter } from './_fixtures/document-hydration.tsx';
+import * as fixture from './_fixtures/document-hydration.tsx';
 // @ts-expect-error the shared fixture plugin compiles the router graph for the server
 import * as server from './_fixtures/document-hydration.tsx?octane-ssr';
 
@@ -58,18 +59,18 @@ async function openServerDocument(server: any, serverRouter: any, transport: boo
 }
 
 const modes = [
-	{ mode: 'normal', StartClient, makeDocumentRouter, server },
+	{ mode: 'normal', StartClient, fixture, server },
 	{
 		mode: 'compiled',
 		StartClient: CompiledStartClient,
-		makeDocumentRouter: makeCompiledDocumentRouter,
+		fixture: compiledFixture,
 		server: compiledServer,
 	},
 ];
 
 it.each(modes.flatMap((mode) => [false, true].map((transport) => ({ ...mode, transport }))))(
 	'adopts the $mode document and its scripts without replacing user input (transport: $transport)',
-	async ({ StartClient, makeDocumentRouter, server, transport }) => {
+	async ({ StartClient, fixture, server, transport }) => {
 		const serverRouter = server.makeDocumentRouter(true);
 		if (transport) attachRouterServerSsrUtils({ router: serverRouter, manifest: undefined });
 		await serverRouter.load();
@@ -115,7 +116,7 @@ it.each(modes.flatMap((mode) => [false, true].map((transport) => ({ ...mode, tra
 		const error = vi.spyOn(console, 'error').mockImplementation((...args) => messages.push(args));
 		const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
 
-		const clientRouter = makeDocumentRouter(false);
+		const clientRouter = fixture.makeDocumentRouter(false);
 		await clientRouter.load();
 		expect(clientRouter.state.matches.map((match) => match.status)).toEqual(['success', 'success']);
 		const errors: unknown[] = [];
@@ -166,14 +167,14 @@ it.each(modes.flatMap((mode) => [false, true].map((transport) => ({ ...mode, tra
 
 it.each(modes.flatMap((mode) => [false, true].map((transport) => ({ ...mode, transport }))))(
 	'shows only the error when the $mode document fails after hydration (transport: $transport)',
-	async ({ StartClient, makeDocumentRouter, server, transport }) => {
+	async ({ StartClient, fixture, server, transport }) => {
 		const serverRouter = server.makeDocumentRouter(true, true);
 		if (transport) attachRouterServerSsrUtils({ router: serverRouter, manifest: undefined });
 		await serverRouter.load();
 		const { doc, parsed } = await openServerDocument(server, serverRouter, transport);
 		const container = doc.querySelector('#__app')!;
 		const main = container.querySelector('main');
-		const clientRouter = makeDocumentRouter(false, true);
+		const clientRouter = fixture.makeDocumentRouter(false, true);
 		await clientRouter.load();
 		const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
 		const caught = vi.fn();
@@ -201,6 +202,103 @@ it.each(modes.flatMap((mode) => [false, true].map((transport) => ({ ...mode, tra
 			root.unmount();
 			scrollTo.mockRestore();
 			parsed?.window.close();
+		}
+	},
+);
+
+it.each(
+	modes.flatMap((mode) =>
+		[
+			{ button: '#search', pending: false },
+			{ button: '#search-later', pending: false },
+			{ button: '#search', pending: true },
+		].map((way) => ({ ...mode, ...way })),
+	),
+)(
+	'keeps the $mode page while its header waits ($button, pendingComponent: $pending)',
+	async ({ StartClient, fixture, server, button, pending }) => {
+		const serverRouter = server.makeWaitingRouter(true, pending);
+		attachRouterServerSsrUtils({ router: serverRouter, manifest: undefined });
+		await serverRouter.load();
+		const { doc, parsed } = await openServerDocument(server, serverRouter, true);
+		const container = doc.querySelector('#__app')!;
+		const find = <T extends HTMLElement>(selector: string) => container.querySelector<T>(selector)!;
+		const header = find('header');
+		const main = find('main');
+		vi.stubGlobal('$_TSR', (parsed!.window as any).$_TSR);
+		vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+		const messages: unknown[][] = [];
+		for (const level of ['warn', 'error'] as const)
+			vi.spyOn(console, level).mockImplementation((...args) => messages.push(args));
+		const clientRouter = fixture.makeWaitingRouter(false, pending);
+		await hydrate(clientRouter);
+		const { waiting } = fixture;
+		waiting.cleanups = 0;
+		let answer!: (text: string) => void;
+		waiting.answer = new Promise((resolve) => (answer = resolve));
+		const errors: unknown[] = [];
+		const root = hydrateRoot(
+			container,
+			StartClient,
+			{ router: clientRouter },
+			{ onRecoverableError: (error) => errors.push(error) },
+		);
+		try {
+			flushSync(() => {});
+			flushSync(() => find('#count').click());
+			flushSync(() => find('#counter').click());
+			find<HTMLInputElement>('#text').value = 'typed';
+
+			await act(() => find(button).click());
+			expect(find('header')).toBe(header);
+			expect(find('main')).toBe(main);
+			expect(header.style.display).toBe(pending ? 'none' : '');
+			expect(container.querySelector('#loading') !== null).toBe(pending);
+
+			await act(() => answer('found it'));
+			expect(find('header')).toBe(header);
+			expect(header.style.display).toBe('');
+			expect(container.querySelector('#loading')).toBeNull();
+			expect(find('output').textContent).toBe('found it');
+			expect(find<HTMLInputElement>('#text').value).toBe('typed');
+			flushSync(() => find('#count').click());
+			expect(find('#count').textContent).toBe('Count: 2');
+			expect(find('main')).toBe(main);
+			expect(find('#counter').textContent?.trim()).toBe('Count: 1');
+			expect(waiting.cleanups).toBe(0);
+			expect(errors).toEqual([]);
+			expect(messages).toEqual([]);
+		} finally {
+			root.unmount();
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+			parsed!.window.close();
+		}
+	},
+);
+
+it.each(modes)(
+	'sends the whole $mode page when its header waits on the server',
+	async ({ server }) => {
+		const router = server.makeWaitingRouter(true);
+		attachRouterServerSsrUtils({ router, manifest: undefined });
+		await router.load();
+		await router.serverSsr.dehydrate();
+		server.waiting.first = new Promise((resolve) => setTimeout(() => resolve('found it'), 20));
+		try {
+			const { response } = await renderRouterToStream({
+				request: new Request('https://fixture.test/'),
+				router,
+				responseHeaders: new Headers(),
+				App: server.StartServer,
+			});
+			const html = await response.text();
+			expect(html).toMatch(/^<!DOCTYPE html>(<!--[^>]*-->)*<html lang="en">/);
+			const app = new DOMParser().parseFromString(html, 'text/html').querySelector('#__app')!;
+			expect(app.querySelector('output')?.textContent).toBe('found it');
+			expect(app.querySelectorAll('main')).toHaveLength(1);
+		} finally {
+			server.waiting.first = null;
 		}
 	},
 );
