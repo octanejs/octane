@@ -447,6 +447,11 @@ export function invalidateSharedBodyOutput(scope: Scope): void {
 	) {
 		setReturnedOutputOwner(state, true);
 	}
+	invalidateCompilerMemo(scope);
+}
+
+/** Drop what a compiled body cached about its output, so its next render redoes it. */
+export function invalidateCompilerMemo(scope: Scope): void {
 	const first = scope.compilerMemo;
 	if (first === null) return;
 	invalidateSharedBodyMemoRegion(first);

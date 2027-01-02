@@ -1481,13 +1481,27 @@ function deferSingleRootSlot(
 	b: Block,
 ): boolean {
 	if (hydrating) return false;
-	if (state.anchor !== null && state.anchor.parentNode === null)
-		return TRANSITION_ROOT_DRIVER!.deferIfYielded(b);
+	// A detached row or arm lands by its root: put off, a render that suspends would leave none.
+	if (state.anchor !== null && state.anchor.parentNode === null) return false;
 	if (usesFrontier(parentBlock, domParent) || !TRANSITION_ROOT_DRIVER!.checkYield()) return false;
 	const tmp = document.createComment('');
 	domParent.insertBefore(tmp, state.anchor);
 	journalUndo(() => tmp.remove());
 	b.endMarker = tmp;
+	// A render that waits for data has added nothing: `tmp` keeps its place, as the end of a pair.
+	const hold = (): void => {
+		const start = document.createComment('');
+		tmp.parentNode!.insertBefore(start, tmp);
+		journalUndo(() => start.remove());
+		replaceSharedBlockBoundary(b.parentBlock, tmp, tmp, start, tmp);
+		b.startMarker = start;
+	};
+	// Without content: the place can be gone, such as when a component unmounts the page.
+	const settle = (): void => {
+		if (b.disposed || b.endMarker !== tmp) tmp.remove();
+		else if (tmp.parentNode !== null) hold();
+		else b.endMarker = state.anchor;
+	};
 	const mode = CURRENT_BLOCK?.currentRenderMode ?? 'transition';
 	const deferred = CURRENT_BLOCK?.currentRenderDeferred ?? false;
 	TRANSITION_ROOT_DRIVER!.defer(
@@ -1503,8 +1517,8 @@ function deferSingleRootSlot(
 				renderBlock(b);
 			} finally {
 				const last = tmp.previousSibling;
-				tmp.remove();
 				if (last !== null && last !== beforeMount) {
+					tmp.remove();
 					// A self-marked parent, such as a keyed row whose only child is
 					// this component, took `tmp` as its boundary at mount.
 					replaceSharedBlockBoundary(
@@ -1516,15 +1530,11 @@ function deferSingleRootSlot(
 					);
 					b.startMarker = ROOT_SUSPENSE ? singleRootStart(beforeMount, last) : last;
 					b.endMarker = last;
-				} else if (b.endMarker === tmp) {
-					b.endMarker = state.anchor;
-				}
+				} else settle();
 			}
 		},
-		() => {
-			tmp.remove();
-			if (!b.disposed && b.endMarker === tmp) b.endMarker = state.anchor;
-		},
+		// A component before this one waits: a later render fills the place.
+		settle,
 	);
 	return true;
 }
@@ -1952,18 +1962,35 @@ export function clearChildContent(state: ChildSlot): void {
 						? state.end
 						: (first?.nextSibling ?? null);
 			if (first === after) first = null;
-			const last =
+			let last: Node | null =
 				first === null ? null : after === null ? parent.lastChild : after.previousSibling;
 			const oldBlock = state.block;
 			const oldList = state.forSlot;
 			const oldHost = state.hostNode;
+			// What an earlier pass of this render built waits in the slot's fragment,
+			// next to what that pass or this one built in its place.
+			const host = state.text ?? oldHost;
+			const from = host ?? (oldBlock ?? oldList?.head ?? oldList?.emptyBlock)?.startMarker;
+			const to = host ?? (oldBlock ?? oldList?.tail ?? oldList?.emptyBlock)?.endMarker;
+			if (from != null && state.next?.tx === transaction && from.parentNode === state.next.frag) {
+				first = from === state.start ? getNextSibling(from) : from;
+				last = to === state.end ? state.end!.previousSibling : to!;
+				if (last === from && first !== from) first = last = null;
+			}
 			if (oldBlock !== null) queueSlotDeletion(state, oldBlock, first, last);
 			else if (oldList !== null) {
 				for (let item = oldList.head; item !== null; item = item.nextSibling) {
 					retireRootBlock(item);
 				}
 				if (oldList.emptyBlock !== null) retireRootBlock(oldList.emptyBlock);
-				slotNext(state).out.push(oldList, first, last);
+				// Its rows of this render land with its own commit entry.
+				if (oldList.next?.tx === transaction)
+					queueRootDeletion(
+						oldList,
+						state.ownerHost !== null ? oldList.start : (from ?? null),
+						state.ownerHost !== null ? oldList.end : (to ?? null),
+					);
+				else slotNext(state).out.push(oldList, first, last);
 			} else
 				slotNext(state).out.push(
 					oldHost === null || !DEOPT_REF_DETACH ? null : () => DEOPT_REF_DETACH!(oldHost, null),

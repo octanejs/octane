@@ -91,6 +91,7 @@ import { pendingWrites } from './signal-bindings.js';
 import {
 	updateTextValue,
 	writeComparedText,
+	DANGER_HTML_ACTIVE,
 	dangerHtmlChildrenError,
 	validateDangerouslySetInnerHTMLValue,
 	HTML_NS,
@@ -1141,18 +1142,21 @@ function reconcileDeoptHostImpl(
 		);
 	}
 	if (desc === null) setDeoptDesc(el, value);
-	const nodes = hasHostPropContent(value)
-		? null
-		: reconcileDeoptChildren(
-				el,
-				isHtmlTextareaType(value.type, elNs)
-					? textareaChildText(value.children, rejectTextareaChild)
-					: value.children,
-				ownerBlock,
-				defer,
-				pending,
-				elNs === SVG_NS && value.type === 'foreignObject' ? undefined : elNs,
-			);
+	let nodes: Node[] | null = null;
+	if (!hasHostPropContent(value))
+		nodes = reconcileDeoptChildren(
+			el,
+			isHtmlTextareaType(value.type, elNs)
+				? textareaChildText(value.children, rejectTextareaChild)
+				: value.children,
+			ownerBlock,
+			defer,
+			pending,
+			elNs === SVG_NS && value.type === 'foreignObject' ? undefined : elNs,
+		);
+	else if (defer && (el as any)[DANGER_HTML_ACTIVE] !== true && hasDangerHTML(value.props))
+		// Raw HTML takes the element over at commit. Its children leave first.
+		nodes = reconcileDeoptChildren(el, null, ownerBlock, true, pending, elNs);
 	if (desc !== null || nodes !== null)
 		queueDeoptOrder(applyDeoptOrder, el, owner, desc, nodes, null);
 	return el;
@@ -1300,7 +1304,7 @@ function reconcileDeoptChildren(
 		(!hydrating || CURSOR === null) &&
 		(pending === null ? !hasDeoptOwnedChild(el) : pending.length === 0)
 	) {
-		return null;
+		return pending;
 	}
 	// Collect only children this reconciler owns. Portal ranges and unstamped
 	// imperatively streamed nodes may coexist with our children; neither belongs
@@ -2234,8 +2238,10 @@ export function hostElementBody(d: ElementDescriptor, block: Block): void {
 	// One childSlot renders all children INTO the element (append; no anchor): it
 	// reconciles a single child (component/host/text) or an array (keyed list) and
 	// recurses into nested host-with-components subtrees uniformly. Skipped when
-	// dangerouslySetInnerHTML owns the content (see hasDangerHTML).
+	// dangerouslySetInnerHTML owns the content (see hasDangerHTML); children it
+	// takes the element over from unmount.
 	if (!hasHostPropContent(d)) deoptHostChildren(block, el, d, elNs);
+	else if (block.slots[0] !== undefined && hasDangerHTML(d.props)) unmountHostChildren(block, el);
 	if (desc !== null) queueDeoptOrder(applyDeoptOrder, el, block, desc, null, null);
 }
 
@@ -2261,6 +2267,7 @@ export function hostStringTagBody(d: ElementDescriptor, block: Block): void {
 	const tag = d.type as string;
 	let el = block.deoptNode as Element | null;
 	let desc: ElementDescriptor | null = null;
+	let replaces = false;
 	const hydration = hydrating ? CURSOR : null;
 	// Component tags can resolve to host strings under SVG/MathML. Inherit from
 	// the actual destination rather than assuming every dynamic host is HTML.
@@ -2285,7 +2292,7 @@ export function hostStringTagBody(d: ElementDescriptor, block: Block): void {
 			const savedCursor = getNextSibling(hydration.node);
 			if (!hasHostPropContent(d)) {
 				hydration.node = getFirstChild(el);
-				renderHostTagChildren(d, block, el);
+				renderHostTagChildren(d, block, el, false);
 			}
 			hydration.node = savedCursor;
 			return;
@@ -2314,14 +2321,34 @@ export function hostStringTagBody(d: ElementDescriptor, block: Block): void {
 	} else if (usesFrontier(block, el)) {
 		// A committed element's props change at commit, after its children's
 		// entries, as hostElementBody's do.
-		desc = changedDeoptRecord(el, d, pendingDeoptOrder(el));
+		const pending = pendingDeoptOrder(el);
+		desc = changedDeoptRecord(el, d, pending);
+		// Raw HTML has the element until commit, or an earlier pass gave it some.
+		replaces = pending !== null || (el as any)[DANGER_HTML_ACTIVE] === true;
 	} else {
 		// Re-render, same tag — diff props in place against the stamped descriptor.
 		setHostProps(el, d.props, getDeoptDesc(el)?.props ?? null, block, DESCRIPTOR_HOST);
 	}
 	if (desc === null) setDeoptDesc(el, d);
-	if (!hasHostPropContent(d)) renderHostTagChildren(d, block, el);
+	if (!hasHostPropContent(d)) renderHostTagChildren(d, block, el, replaces);
+	else if (block.slots[0] !== undefined) unmountHostChildren(block, el);
 	if (desc !== null) queueDeoptOrder(applyDeoptOrder, el, block, desc, null, null);
+}
+
+/**
+ * Raw HTML has the host: what its children slot still holds from before unmounts.
+ * Next to raw HTML that stays, those are children that had to wait, and only the
+ * slot's own range goes.
+ */
+function unmountHostChildren(block: Block, el: Element): void {
+	const slot = block.slots[0];
+	const { ownerHost, borrowed } = slot;
+	if (ROOT_RENDER_TRANSACTION !== null) journalObjectOnce(slot);
+	if ((el as any)[DANGER_HTML_ACTIVE] === true) slot.ownerHost = slot.borrowed = null;
+	else if (slot.__kind === 'hostTagChildrenSlot') slot.ownerHost = el;
+	disposeReturnSlot(block, slot);
+	slot.ownerHost = ownerHost;
+	slot.borrowed = borrowed;
 }
 
 // Render a string-tag componentSlot's children into `el`. A FUNCTION child (the
@@ -2336,12 +2363,19 @@ export function hostStringTagBody(d: ElementDescriptor, block: Block): void {
 // return). Non-function children (hand-rolled descriptors only; the compiler
 // always passes a render fn or nothing) fall back to childSlot on their own
 // slot index, which block-wraps exactly like the server's ssrHostElement
-// content path for plain values.
-function renderHostTagChildren(d: ElementDescriptor, block: Block, el: Element): void {
+// content path for plain values. So do function children that `replaces` raw
+// HTML: their slot knows its range, and builds off-document until commit.
+function renderHostTagChildren(
+	d: ElementDescriptor,
+	block: Block,
+	el: Element,
+	replaces: boolean,
+): void {
 	const kids = d.children;
 	if (kids == null) return;
-	if (typeof kids === 'function') {
-		const state = block.slots[0] as HostTagChildrenSlot | undefined;
+	const state = block.slots[0] as HostTagChildrenSlot | undefined;
+	const own = state !== undefined && state.__kind === 'hostTagChildrenSlot';
+	if (typeof kids === 'function' && (own || (state === undefined && !replaces))) {
 		let child: Block;
 		if (state === undefined) {
 			child = hostTagChildrenBlock(block, el, kids);
@@ -2366,7 +2400,7 @@ function renderHostTagChildren(d: ElementDescriptor, block: Block, el: Element):
 		renderBlock(child);
 		return;
 	}
-	childSlot(block, 1, el, kids, null, false, el);
+	childSlot(block, own ? 1 : 0, el, kids, null, false, el);
 }
 
 /**
@@ -2470,7 +2504,7 @@ export function teardownChildForSlot(state: ChildSlot): void {
 
 /**
  * Whether childSlot's pure-host → blocks upgrade adopts `host` for `d`: the same
- * element type in the same namespace, with no raw HTML on either side.
+ * element type in the same namespace.
  */
 export function adoptsPureHost(host: Node, d: ElementDescriptor, domParent: Node): boolean {
 	return (
@@ -2481,8 +2515,7 @@ export function adoptsPureHost(host: Node, d: ElementDescriptor, domParent: Node
 		isHostElementOfType(host as Element, d.type) &&
 		(host as Element).namespaceURI ===
 			(inferTagNs(d.type, deoptChildNamespace(domParent)) ?? HTML_NS) &&
-		!hasDangerHTML(d.props) &&
-		!hasDangerHTML(getDeoptDesc(host)?.props ?? null)
+		!hasDangerHTML(d.props)
 	);
 }
 
