@@ -1427,6 +1427,32 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 			),
 		);
 
+		it.each(
+			(['update', 'flushSync', 'transition'] as const).flatMap((by) => [
+				{ by, change: 'remove', errors: ['cleanup-boom'] } as const,
+				{ by, change: 'fail', errors: ['render-boom', 'cleanup-boom'] } as const,
+			]),
+		)('calls onCaughtError once all updates are on the page (by $by, $change)', async (c) => {
+			const page = await mountBetweenSections(false, {});
+			try {
+				const calls: string[][] = [];
+				page.onCaughtError.mockImplementation((error) =>
+					calls.push([error.message, container.innerHTML]),
+				);
+				await act(() =>
+					runs[c.by](() => {
+						page.api.before(1);
+						page.api[c.change]();
+						page.api.after(1);
+					}),
+				);
+				expect(page.between()).toBe('cleanup-boom at once');
+				expect(calls).toEqual(c.errors.map((message) => [message, container.innerHTML]));
+			} finally {
+				page.root.unmount();
+			}
+		});
+
 		it.each(cases)(
 			'keeps the message and the updates (by $by, own @pending $ownPending, first message waits $firstWaits, second one waits $secondWaits)',
 			async ({ by, ownPending, firstWaits, secondWaits }) => {
@@ -1451,9 +1477,8 @@ describe('root error callbacks — onCaughtError / onUncaughtError', () => {
 					expect(page.between()).toBe(message);
 					await page.expectBothSections();
 					expect(page.between()).toBe(message);
-					// The part fails again, and is reported again, when the data of its message is there.
-					const reported = new Set(page.onCaughtError.mock.calls.map(([caught]) => caught.message));
-					expect([...reported].sort()).toEqual(['cleanup-boom', 'render-boom']);
+					const reported = page.onCaughtError.mock.calls.map(([caught]) => caught.message);
+					expect(reported.sort()).toEqual(['cleanup-boom', 'render-boom']);
 					expect(page.onUncaughtError).not.toHaveBeenCalled();
 				} finally {
 					page.root.unmount();

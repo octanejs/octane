@@ -101,6 +101,7 @@ import {
 import { HYDRATE_SUSPENSE_DRIVER } from '../hydrate-suspense-driver.js';
 import { stampRootSignalInstanceKey, renderBlock } from './signal-owners.js';
 import {
+	COMMITTING_OWNER,
 	ownNativeAdoption,
 	scheduled,
 	requestFlush,
@@ -293,44 +294,39 @@ export function invokeRootErrorHandler(handler: (error: unknown) => void, err: u
 
 /**
  * Report a boundary-claimed error to the owning root's onCaughtError. False if there is none.
- * A `render` can throw it again, so it only counts with its @catch. Every other error
- * happens once: it's reported even if a reset takes the @catch away before it shows.
+ * A render can throw it again, so it only counts with its @catch: `commit` runs the report
+ * in the commit that shows that. Every other error happens once: it's reported even if a
+ * reset takes the @catch away before it shows.
  */
 export function registeredReportCaughtError(
 	block: Block | null,
 	err: unknown,
 	caught?: ReturnType<TryHandler>,
-	render?: boolean,
+	commit?: (report: () => void) => void,
 ): boolean {
 	const h = rootErrorHandlersFor(block)?.onCaughtError;
 	if (h === undefined || caught === null || caught === false || caught?.disposed) return false;
-	if (caught !== undefined) {
-		const hiddenBoundary = findSuspenseHiddenTry(caught);
-		if (hiddenBoundary !== null) {
-			// An error fallback is still render work and may itself suspend. Its
-			// report belongs to the fallback's eventual commit, not to this attempt.
-			// Reuse the boundary reveal queue so a memoized fallback need not render
-			// again, and an abandoned or unmounted catch never reports its old error.
-			const publish = () => {
-				// A cleanup's error can take the place of a waiting @catch. This one still counts then.
-				if (
-					render &&
-					caught.disposed &&
-					(!REPLACED_CATCHES.has(caught) || caught.parentBlock!.disposed)
-				)
-					return;
-				const stillHidden = findSuspenseHiddenTry(caught);
-				if (stillHidden !== null) {
-					deferHiddenRevealAction(stillHidden, publish);
-					return;
-				}
-				invokeRootErrorHandler(h, err);
-			};
-			deferHiddenRevealAction(hiddenBoundary, publish);
-			return true;
-		}
-	}
-	invokeRootErrorHandler(h, err);
+	// An error fallback is still render work and may itself suspend. Its
+	// report belongs to the fallback's eventual commit, not to this attempt.
+	// Reuse the boundary reveal queue so a memoized fallback need not render
+	// again, and an abandoned or unmounted catch never reports its old error.
+	const publish = () => {
+		// A cleanup's error can take the place of a waiting @catch. This one still counts then.
+		if (
+			commit !== undefined &&
+			caught?.disposed &&
+			(!REPLACED_CATCHES.has(caught) || caught.parentBlock!.disposed)
+		)
+			return;
+		const hidden = caught ? findSuspenseHiddenTry(caught) : null;
+		if (hidden !== null) deferHiddenRevealAction(hidden, publish);
+		else invokeRootErrorHandler(h, err);
+	};
+	// Within a commit it waits for the rest of it: the callback can read or change the page.
+	const report = () =>
+		COMMITTING_OWNER !== null ? enqueueEffectEventCommitAction(publish) : publish();
+	if (commit === undefined || (caught && findSuspenseHiddenTry(caught) !== null)) report();
+	else commit(report);
 	return true;
 }
 

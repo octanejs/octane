@@ -299,6 +299,28 @@ export function OrderPage(props) @{
 	</>
 }
 
+function Row(props) @{
+	<p>{(props.basket + ' ' + props.row + '. ') as string}</p>
+}
+
+function Rows(props) @{
+	const [basket, setBasket] = useState('empty');
+	props.page.setBasket = setBasket;
+	<>
+		@for (const row of [1, 2, 3, 4]; key row) {
+			<Row basket={basket} row={row} />
+		}
+	</>
+}
+
+/** A part, and a list after it that renders in steps of its own. */
+export function RowsPage(props) @{
+	<>
+		<Near page={props.page} />
+		<Rows page={props.page} />
+	</>
+}
+
 /** A page inside another renderer's page. That one takes the errors no @catch is left for. */
 export function HostedPage(props) @{
 	bindRendererRegionOwner(props);
