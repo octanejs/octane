@@ -143,6 +143,7 @@ import {
 	deferDiscreteHiddenReveal,
 } from './transitions.js';
 import { blockRare, enqueueEffectEventUpdate, keepTransitionWork } from './block.js';
+import type { LiteBlockImpl } from './block.js';
 import { findScheduledVisibilityOwner, hideCatchArm, unmountHiddenArm } from './suspense.js';
 import {
 	CURRENT_SCOPE,
@@ -1042,17 +1043,19 @@ export function queueRefAttach(scope: Scope, ref: any, el: Element | FragmentIns
 		installCommitWork();
 	}
 
-	activityRefCreated?.(scope.block, el);
+	// A lite stand-in has no `block`; the real one around it owns the ref.
+	const block = scope.block ?? (scope as unknown as LiteBlockImpl).ownerBlock;
+	activityRefCreated?.(block, el);
 	const transaction = ROOT_RENDER_TRANSACTION;
 	const entry: RefAttach = {
 		ref,
 		el,
-		block: scope.block,
+		block,
 		op: transaction !== null ? transaction.ops.length : COMMIT_OP,
 	};
 	(WIP_CAPTURE !== null ? WIP_CAPTURE.refs : refAttachQueue).push(entry);
 	if (WIP_CAPTURE === null && NATIVE_READ_PUBLICATIONS) {
-		const owner = scope.block.idState.renderOwner;
+		const owner = block.idState.renderOwner;
 		if (owner !== undefined) NATIVE_READ_PUBLICATIONS.stampQueuedPublication(owner, entry);
 	}
 }

@@ -43,3 +43,15 @@ export function RefInHooklessComponent(props) @{
 		}
 	</div>
 }
+
+// Without hooks, the same form in returned JSX has no Block of its own either.
+function HooklessReturn(props) {
+	return <p>{props.long ? <>{props.long ? <b id="d" ref={props.r} /> : <i id="i" />}</> : null}</p>;
+}
+export function RefInReturnedJsx(props) @{
+	<div id="wrap">
+		@if (props.show) {
+			<HooklessReturn long={props.long} r={props.r} />
+		}
+	</div>
+}

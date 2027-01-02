@@ -6,6 +6,7 @@ import {
 	RefHost,
 	RefInFragment,
 	RefInHooklessComponent,
+	RefInReturnedJsx,
 	RefOrNothing,
 } from './_fixtures/deopt-host-ref.tsrx';
 
@@ -46,7 +47,13 @@ describe('de-opt host descriptor refs are detached on removal', () => {
 // Regression: these parts have no Block of their own. The ref was queued without an owner, so
 // the whole page failed at its first render ("reading 'disposed'").
 describe('a ref on an element in a fragment inside a condition', () => {
-	const pages = { RefInFragment, RefOrNothing, RefBetweenElements, RefInHooklessComponent };
+	const pages = {
+		RefInFragment,
+		RefOrNothing,
+		RefBetweenElements,
+		RefInHooklessComponent,
+		RefInReturnedJsx,
+	};
 
 	describe.each(Object.entries(pages))('%s', (_name, Page: any) => {
 		it('sets an object ref at the first render, and follows the element', () => {
