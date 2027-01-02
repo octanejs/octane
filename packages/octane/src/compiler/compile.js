@@ -2736,12 +2736,15 @@ function bakesFontStyle(node) {
 }
 
 /** Whether the parser of an svg template would leave the svg at `node` or within it. */
-function leavesSvg(node) {
+function leavesSvg(node, ctx) {
 	const tag = elementTagName(node) ?? jsxTagName(node);
 	if (SVG_BREAKOUT_TAGS.has(tag) || (tag === 'font' && bakesFontStyle(node))) return true;
 	if (tag === 'foreignObject' || tag === 'desc' || tag === 'title') return false;
-	// A component's children have templates of their own.
-	return !isComponentTag(node) && !!node.children?.some(leavesSvg);
+	// A component's children have templates of their own, those of a <Fragment> don't.
+	return (
+		(!isComponentTag(node) || isFragmentLongForm(node, ctx)) &&
+		!!node.children?.some((child) => !isParserRepairedHost(child) && leavesSvg(child, ctx))
+	);
 }
 
 function isNonHtmlRootTag(node) {
@@ -30660,6 +30663,11 @@ function requiresImperativeHostTree(root, ctx) {
 	);
 }
 
+// The same for either mode: in an svg, these elements never get into a template.
+function isParserRepairedHost(node) {
+	return node._octaneImperativeHost === true || alwaysImperativeHost(node);
+}
+
 // Hosts that both compile modes build imperatively. The server writes a
 // parser-repaired tree as a string, so repair cannot move its bindings there;
 // normalizeChildren frames it in the hole range the client hydrates instead.
@@ -30767,7 +30775,11 @@ function rewriteImperativeHeadElements(node, ctx, namespace = 'html', inNoscript
 // drop the key, and the descriptor's keyed slot remounts them when it changes.
 function isDescriptorBuiltElement(node, inSvg, ctx) {
 	if (isComponentTag(node)) return isFragmentLongForm(node, ctx) && hasJsxAttribute(node, 'key');
-	return hasJsxAttribute(node, 'key') || (!inSvg && requiresImperativeHostTree(node, ctx));
+	return (
+		hasJsxAttribute(node, 'key') ||
+		// The parser also repairs what makes it leave an svg.
+		(requiresImperativeHostTree(node, ctx) && (!inSvg || leavesSvg(node, ctx)))
+	);
 }
 
 // Output-shape analysis needs the emitting Fragment binding proof, while other
@@ -30993,7 +31005,12 @@ function normalizeChildren(
 			// but frames it as that hole's range: the browser's repair then stays
 			// inside a range the client can adopt or discard, and later siblings
 			// keep their positions.
-			if (ctx?.mode === 'server' && allowImperative && !inSvg && n._octaneImperativeHost === true)
+			if (
+				ctx?.mode === 'server' &&
+				allowImperative &&
+				n._octaneImperativeHost === true &&
+				(!inSvg || leavesSvg(n, ctx))
+			)
 				element.parserRepairRange = true;
 			// Preserve @tsrx/core's raw-text script discriminator without changing
 			// the normalized object shape of every ordinary element.
@@ -32652,7 +32669,7 @@ function planJsx(
 					? 'svg'
 					: parentNs;
 		// As HTML, an svg-only root such as <g> would show nothing.
-		if (tplNs === 'svg' && jsxNodes.some((n) => !isNonHtmlRootTag(n) && leavesSvg(n)))
+		if (tplNs === 'svg' && jsxNodes.some((n) => !isNonHtmlRootTag(n) && leavesSvg(n, ctx)))
 			tplNs = 'html';
 		if (tplNs === 'opaque') {
 			// Component-destination template whose root tags didn't imply SVG:

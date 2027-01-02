@@ -623,6 +623,52 @@ export ${component('App({ title })', page, returned)}`;
 		mounted.unmount();
 	});
 
+	// These are built on their own, so the template of the row has no HTML in it.
+	it.each([
+		['a <div> with a key', '<div key="html">{t}</div>'],
+		['a <Fragment> with a key', '<Fragment key="html"><div>{t}</div></Fragment>'],
+		['a list in a <p>', '<p><ul><li>{t}</li></ul></p>'],
+	])('keeps a row in an SVG with %s', (_name, content) => {
+		const row = `<a key={t} id="row"><circle r="4" />${content}</a>`;
+		const { client } = load(`<svg>{[title].map((t) => ${row})}</svg>`);
+		const mounted = mount(client, { title: 'one' });
+		expect(mounted.find('svg > #row').namespaceURI).toBe(SVG_NAMESPACE);
+		expect(mounted.find('#row > circle').namespaceURI).toBe(SVG_NAMESPACE);
+		expect(mounted.find('#row').textContent).toBe('one');
+		mounted.unmount();
+	});
+
+	// The HTML parser would take these apart, so the compiler builds them one by one.
+	describe.each([
+		['a list in a <p>', '<p><ul><li>{t}</li></ul></p>', 'p > ul > li'],
+		['a <div> in a <p>', '<p><div>{t}</div></p>', 'p > div'],
+		['a table without a <tbody>', '<table><tr><td>{t}</td></tr></table>', 'table > tr > td'],
+		['a button in a button', '<div><button><button>{t}</button></button></div>', 'button > button'],
+		['a <div> in a <Fragment>', '<Fragment><div>{t}</div></Fragment>', 'div'],
+	])('a row in an SVG with %s', (_name, content, inside) => {
+		const row = `<a key={t} id="row">${content}</a>`;
+		const shown = `@if (title) { ${row.replace(' key={t}', '').replace('{t}', '{title}')} }`;
+		it.each([
+			['a list', `{[title].map((t) => ${row})}`, undefined],
+			// Between tags, a directive is plain text in a `.tsx` file.
+			...(extension === 'tsrx'
+				? ([
+						['a returned @for', `@for (const t of [title]; key t) { ${row} }`, true],
+						['a returned @if', shown, true],
+						['@if', shown, false],
+					] as const)
+				: []),
+		])('renders in %s', (_place, list, returned) => {
+			const { client } = load(`<svg>${list}</svg>`, returned);
+			const mounted = mount(client, { title: 'one' });
+			expect(mounted.find(`svg > #row ${inside}`).textContent).toBe('one');
+			mounted.update(client, { title: 'two' });
+			expect(mounted.find(`svg > #row ${inside}`).textContent).toBe('two');
+			expect(mounted.find('svg').textContent).toBe('two');
+			mounted.unmount();
+		});
+	});
+
 	// The parser keeps a <font> in the svg if it sees no color, face or size.
 	it.each([
 		['no attribute', '<a key={t} id="row"><font>{t}</font></a>'],
