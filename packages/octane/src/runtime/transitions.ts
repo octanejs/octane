@@ -1420,7 +1420,8 @@ function renderDroppedTransaction(
 ): void {
 	const owner = transaction.owner;
 	restoreTransitionMemos(transaction, true);
-	if (!transaction.aborted) rollbackRootRender(transaction);
+	// What it rendered still shows its old values: a memo around it can skip it.
+	if (!transaction.aborted) rollbackRootRender(transaction, true);
 	// Later origins in this drain render, and commit, in a transaction of their own.
 	if (owner.transaction === transaction) owner.transaction = null;
 	// The scheduled Blocks this drain rendered in the dropped transaction.

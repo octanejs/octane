@@ -124,14 +124,14 @@ describe('a transition that starts while the whole page waits for data', () => {
 	});
 
 	it('shows an ordinary update with its data, although a transition still waits', async () => {
-		const { remote, answer, text, unmount } = open(CardPage);
+		const { remote, answer, text, unmount } = open(SearchesPage);
 		await act(() => {});
-		await act(() => remote.start(() => remote.set.right('right')));
-		await act(() => remote.set.left('left'));
-		await act(() => answer('left'));
-		expect(text()).toBe('pending, first, first data, left data, count 1, card none');
-		await act(() => answer('right'));
-		expect(text()).toBe('idle, first, first data, left data, count 1, right data');
+		await act(() => startTransition(() => remote.set.left('second')));
+		await act(() => remote.set.card('card'));
+		await act(() => answer('card'));
+		expect(text()).toBe('first data, first data, card data');
+		await act(() => answer('second'));
+		expect(text()).toBe('second data, first data, card data');
 		unmount();
 	});
 
