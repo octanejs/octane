@@ -20,9 +20,10 @@
 import { createElement, Suspense } from 'octane';
 import { isNotFound, rootRouteId } from '@tanstack/router-core';
 import type { NotFoundError, RootRouteOptions } from '@tanstack/router-core';
-import type { ErrorInfo, ErrorRouteComponent } from './route';
+import type { ErrorInfo } from './route';
 import { useStore } from './useStore';
 import { useRouter, matchContext as MatchContext } from './context';
+import { hasSuspense } from './hasSuspense';
 import { Outlet } from './Outlet.tsrx';
 import { RouteNotFound } from './RouteNotFound.tsrx';
 import { CatchBoundary, ErrorComponent } from './CatchBoundary.tsrx';
@@ -56,17 +57,8 @@ export function Match(props: { routeId: string }) @{
 		: route.options.notFoundComponent;
 	const resolvedNoSsr = matchState.ssr === false || matchState.ssr === 'data-only';
 
-	// Boundary presence, per upstream MatchView. The root route only gets a
-	// Suspense boundary when explicitly opted in via wrapInSuspense.
-	const suspenseSignal =
-		route.options.wrapInSuspense ??
-		PendingComponent ??
-		(routeErrorComponent as ErrorRouteComponent | undefined)?.preload;
-	const SuspenseWrap =
-		(!route.isRoot || route.options.wrapInSuspense || resolvedNoSsr) &&
-		(suspenseSignal || resolvedNoSsr)
-			? Suspense
-			: SafeFragment;
+	// Boundary presence, per upstream MatchView.
+	const SuspenseWrap = hasSuspense(router, route, resolvedNoSsr) ? Suspense : SafeFragment;
 	const CatchWrap = routeErrorComponent ? CatchBoundary : SafeFragment;
 	const NotFoundWrap = routeNotFoundComponent ? CatchNotFound : SafeFragment;
 	const ShellComponent = route.isRoot

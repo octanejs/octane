@@ -605,7 +605,13 @@ function swapBranchFrontier(
 	// A markerless slot's arm that renders one template host keeps that root
 	// detached, as a committed list's fresh row does (DETACHED_ROOT): no
 	// fragment, no rehoming, and its commit inserts the root alone.
-	lone = lone === true && body !== null && !paired && !fresh;
+	// An earlier arm may have opened the fragment: then this one lands with it.
+	lone =
+		lone === true &&
+		body !== null &&
+		!paired &&
+		!fresh &&
+		!(state.next?.tx === transaction && state.next.frag !== null);
 	const frag = lone
 		? null
 		: body !== null || fresh

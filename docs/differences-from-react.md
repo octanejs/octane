@@ -1299,6 +1299,14 @@ has gone logs the error with `console.error`, where React drops it, and every
 dispatch, even of a synchronous action, starts its action one microtask after
 the call, where React runs the first queued action synchronously.
 
+If an Action of `useTransition` fails, its error shows without waiting for other
+Actions that still run. React waits for them. As in React, a newer start of the
+same hook replaces the error. Octane logs a replaced error, or one whose component
+the Action removed, with `console.error`, where React drops it. A start inside the
+Action itself doesn't replace its error, where React drops that one too. While an
+Action of the hook runs, Octane can't tell such a start from a new one, except in
+event handlers.
+
 ## Attributes: native names, React's value rules
 
 Attribute **values** follow React (matched 2026-07-08):
@@ -1978,6 +1986,11 @@ commit's mutation phase has already changed, as in React. A changed ref
 detaches after its owner's layout cleanup; deletion cleanups interleave
 insertion and layout work. This does not provide React's per-component
 ref/layout interleaving or a global before-mutation ref-detach phase.
+
+When an update removes an element, its ref cleanup runs after the element has left
+the page: `isConnected` is `false` and a removed root has no parent, while React
+runs it with the element still in place. A layout effect's cleanup does find the
+element in the page, so read its position, size or parent there.
 
 Other consequences:
 

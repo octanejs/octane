@@ -548,6 +548,115 @@ describe('octane/data persistent cache', () => {
 		},
 	);
 
+	it.each([
+		['a reader', 'storage', 'an invalidation'],
+		['a reader', 'the request', 'an invalidation'],
+		['a reader', 'the request', 'an event for one of its rows'],
+		['a paused reader beside a prefetch', 'storage', 'an invalidation'],
+		['a paused reader beside a prefetch', 'the request', 'an invalidation'],
+	] as const)(
+		'shows %s the saved value, as stale, when the request fails (%s answers first, after %s)',
+		async (reader, first, change) => {
+			const events: DataEvent[] = [];
+			const persist = cache(memoryStorage(), 'ada');
+			const contract = { ...shelf, tags: ['shelf'] };
+			const before = createDataStore({ transport: server(books()).transport, persist });
+			await before.prefetch(contract, undefined);
+			await before.dispose();
+
+			const key = Promise.withResolvers<string>();
+			const live = Promise.withResolvers<DataReply>();
+			const error = new Error('offline');
+			const transport = vi.fn<Transport>(() => live.promise);
+			const store = createDataStore({ transport, persist: { ...persist, key: () => key.promise } });
+			const stopObserving = observeData((event) => events.push(event));
+			const handle = store.read(contract);
+			const paused = reader !== 'a reader';
+			handle.subscribe(() => {}, paused ? { fetch: false } : undefined);
+			const waiting = paused ? store.prefetch(contract, undefined) : undefined;
+			if (change === 'an invalidation') store.invalidate(['shelf']);
+			else receive(store, [{ put: Book, value: { id: 'a', title: 'Wild Seed', read: false } }]);
+			await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+			if (first === 'storage') {
+				key.resolve(KEY);
+				await saved();
+				live.reject(error);
+			} else {
+				live.reject(error);
+				// The prefetch ends with its request, as storage may never open.
+				await waiting;
+				await saved();
+				expect(handle.getSnapshot()).toMatchObject({ status: 'pending', error });
+				key.resolve(KEY);
+			}
+			await waiting;
+			await vi.waitFor(() =>
+				expect(handle.getSnapshot()).toMatchObject({
+					status: 'ready',
+					value: books(),
+					stale: true,
+					error,
+				}),
+			);
+			expect(transport).toHaveBeenCalledTimes(1);
+			stopObserving();
+			expect(events.filter((event) => event === 'restore_started')).toHaveLength(2);
+			await store.dispose();
+		},
+	);
+
+	it('shows a paused reader the saved value after an invalidation interrupted it twice', async () => {
+		const persist = cache(memoryStorage(), 'ada');
+		const contract = { ...shelf, tags: ['shelf'] };
+		const before = createDataStore({ transport: server(books()).transport, persist });
+		await before.prefetch(contract, undefined);
+		await before.dispose();
+
+		const key = Promise.withResolvers<string>();
+		const transport = vi.fn<Transport>(() => Promise.reject(new Error('offline')));
+		const store = createDataStore({ transport, persist: { ...persist, key: () => key.promise } });
+		const waiting = store.prefetch(contract, undefined);
+		// The first interrupts the restore, the second the one that the failed request started.
+		store.invalidate(['shelf']);
+		await waiting;
+		store.invalidate(['shelf']);
+		const handle = store.read(contract);
+		handle.subscribe(() => {}, { fetch: false });
+		key.resolve(KEY);
+		await vi.waitFor(() =>
+			expect(handle.getSnapshot()).toMatchObject({ value: books(), stale: true }),
+		);
+		expect(transport).toHaveBeenCalledTimes(1);
+		await store.dispose();
+	});
+
+	it.each(['a prefetch', 'an invalidation'] as const)(
+		'loads again for %s while the saved value for a failed request is still opening',
+		async (source) => {
+			const key = Promise.withResolvers<string>();
+			const transport = vi
+				.fn<Transport>(async () => ({ ok: true, value: 4 }))
+				.mockRejectedValueOnce(new Error('offline'));
+			const store = createDataStore({
+				transport,
+				persist: cache(memoryStorage(), 'ada', { key: () => key.promise }),
+			});
+			const contract = { ...count, tags: ['books'] };
+			const handle = store.read(contract);
+			handle.subscribe(() => {});
+			store.invalidate(['books']);
+			await vi.waitFor(() => expect(handle.getSnapshot().error).toBeDefined());
+			if (source === 'a prefetch') await store.prefetch(contract, undefined);
+			else store.invalidate(['books']);
+			await vi.waitFor(() =>
+				expect(handle.getSnapshot()).toMatchObject({ status: 'ready', value: 4 }),
+			);
+			expect(transport).toHaveBeenCalledTimes(2);
+			key.resolve(KEY);
+			await store.dispose();
+		},
+	);
+
 	it.each(['prefetch', 'subscriber'] as const)(
 		'does not wait for storage to replace a reply that arrives out of date after the value expired (%s)',
 		async (reader) => {
@@ -3952,6 +4061,45 @@ describe('octane/data durable writes', () => {
 		const { remote } = restart(storage, first);
 		await saved();
 		expect(remote.log).toEqual([]);
+	});
+
+	it('marks a journaled write as passed where it is, once the lists are saved', async () => {
+		const inner = memoryStorage();
+		const commits: string[] = [];
+		const storage: PersistentStorage = {
+			...inner,
+			commit(partition, put, remove) {
+				const [journal] = listPartitions(inner);
+				const name = [undefined, partition].includes(journal) ? 'journal' : 'lists';
+				commits.push(`${name} +${put.length} -${remove.length}`);
+				return inner.commit(partition, put, remove);
+			},
+		};
+		const persisted = createPersistence(
+			cache(storage, 'ada'),
+			() => undefined,
+			() => true,
+		);
+		const entry = (id: string) => ({ id, name: setRead.name, raw: { id, read: true } });
+		for (const id of ['first', 'second', 'third']) await persisted.journal(entry(id));
+		const [first, , third] = await persisted.recover();
+		commits.length = 0;
+		// The second write is confirmed, and passes the first.
+		persisted.mark('list', {
+			read: { version: '1', expire: Infinity },
+			stored: { value: 1, savedAt: Date.now(), stale: false, span: null, tags: [] },
+		});
+		void persisted.journal({ ...entry('first'), passed: true });
+		persisted.unjournal('second');
+		await saved();
+		expect(commits).toEqual(['lists +1 -0', 'journal +1 -1']);
+		expect(await persisted.recover()).toEqual([{ ...first, passed: true }, third]);
+
+		persisted.unjournal('first');
+		void persisted.journal({ ...entry('first'), passed: true });
+		await saved();
+		expect(await persisted.recover()).toEqual([third]);
+		await persisted.dispose();
 	});
 
 	it('journals only the writes it lists', async () => {

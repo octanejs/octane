@@ -139,11 +139,12 @@ describe.each(kinds)('a part that fails while its fallback waits (%s)', (kind) =
 		expect(uncaught).toEqual(['no data']);
 	});
 
-	it('fails again after an update, if an action of the part failed', async () => {
+	it('stays and shows updates while the error of its action waits', async () => {
 		const { set, caught, load, visible } = await open(kind);
 		await act(() => set.save(() => Promise.reject(new Error('not saved'))));
+		expect(visible()).toBe(ready);
 		await act(() => set.other('new'));
-		expect(visible()).toBe('loading.');
+		expect(visible()).toBe('part ready, 1 clicks. new.');
 		await load();
 		expect(visible()).toBe('sorry, try later. new.');
 		expect(caught).toEqual([kind === 'two @catch' ? 'fallback failed' : 'not saved']);

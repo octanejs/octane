@@ -1966,18 +1966,35 @@ export function clearChildContent(state: ChildSlot): void {
 						? state.end
 						: (first?.nextSibling ?? null);
 			if (first === after) first = null;
-			const last =
+			let last: Node | null =
 				first === null ? null : after === null ? parent.lastChild : after.previousSibling;
 			const oldBlock = state.block;
 			const oldList = state.forSlot;
 			const oldHost = state.hostNode;
+			// What an earlier pass of this render built waits in the slot's fragment,
+			// next to what that pass or this one built in its place.
+			const host = state.text ?? oldHost;
+			const from = host ?? (oldBlock ?? oldList?.head ?? oldList?.emptyBlock)?.startMarker;
+			const to = host ?? (oldBlock ?? oldList?.tail ?? oldList?.emptyBlock)?.endMarker;
+			if (from != null && state.next?.tx === transaction && from.parentNode === state.next.frag) {
+				first = from === state.start ? getNextSibling(from) : from;
+				last = to === state.end ? state.end!.previousSibling : to!;
+				if (last === from && first !== from) first = last = null;
+			}
 			if (oldBlock !== null) queueSlotDeletion(state, oldBlock, first, last);
 			else if (oldList !== null) {
 				for (let item = oldList.head; item !== null; item = item.nextSibling) {
 					retireRootBlock(item);
 				}
 				if (oldList.emptyBlock !== null) retireRootBlock(oldList.emptyBlock);
-				slotNext(state).out.push(oldList, first, last);
+				// Its rows of this render land with its own commit entry.
+				if (oldList.next?.tx === transaction)
+					queueRootDeletion(
+						oldList,
+						state.ownerHost !== null ? oldList.start : (from ?? null),
+						state.ownerHost !== null ? oldList.end : (to ?? null),
+					);
+				else slotNext(state).out.push(oldList, first, last);
 			} else
 				slotNext(state).out.push(
 					oldHost === null || !DEOPT_REF_DETACH ? null : () => DEOPT_REF_DETACH!(oldHost, null),

@@ -8,15 +8,7 @@ export {} from './signal-owners.js';
 import { opaqueRefs } from '../opaque-refs.js';
 import { __profileCount, ProfileCounter } from '../profiling.js';
 import { formatClientError } from '../error-codes.client.generated.js';
-import type {
-	HookSlot,
-	Scope,
-	Block,
-	StoreInst,
-	RefAttach,
-	OffscreenCapture,
-	UncommittedRefAttaches,
-} from './types.js';
+import type { HookSlot, Scope, Block, StoreInst, RefAttach, OffscreenCapture } from './types.js';
 import {
 	activityRefState,
 	NATIVE_READ_PUBLICATIONS,
@@ -30,6 +22,8 @@ import {
 	ROOT_RENDER_ROLLBACK,
 	TRANSITION_JOURNAL,
 	RENDERER_REGION_OWNER_COUNT,
+	UNATTACHED_REFS,
+	setUnattachedRef,
 } from './drivers.js';
 import { markNonRootCapture, FRAGMENT_REFS, enableFragmentRefs } from '../capability-flags.js';
 import {
@@ -152,6 +146,10 @@ export function queueRefDetach(ref: any, el: Element | FragmentInstance | null):
 		isRefDetachSuppressed(el)
 	)
 		return;
+	if (UNATTACHED_REFS !== null && el !== null && UNATTACHED_REFS.get(el) === ref) {
+		setUnattachedRef(el);
+		return;
+	}
 	if (el !== null && NATIVE_READ_PUBLICATIONS && NATIVE_READ_PUBLICATIONS.unpublishedRef(el, ref)) {
 		NATIVE_READ_PUBLICATIONS.forgetUnpublishedRef(el);
 		return;
@@ -229,30 +227,18 @@ export function blockSubtreeDisposed(block: Block | null): boolean {
 	return false;
 }
 
-export function refAttachWasDiscarded(
-	uncommitted: UncommittedRefAttaches | null,
-	el: Element | FragmentInstance,
-	ref: any,
-): boolean {
-	return uncommitted !== null && uncommitted.get(el) === ref;
+export function markRefUnattached({ el, ref }: RefAttach): void {
+	const live = FRAGMENT_REF_TRAMPOLINE !== null && ref === FRAGMENT_REF_TRAMPOLINE;
+	setUnattachedRef(el, live ? (el as FragmentInstance)._currentRef : ref);
 }
 
-export function discardSubtreeRefAttachesFrom(
-	queue: RefAttach[],
-	root: Block,
-	uncommitted: UncommittedRefAttaches,
-): void {
+export function discardSubtreeRefAttachesFrom(queue: RefAttach[], root: Block): void {
 	let write = 0;
 	for (let read = 0; read < queue.length; read++) {
 		const entry = queue[read];
 		const owner = entry.block;
 		if (owner === root || (owner !== null && blockIsAncestorOf(root, owner))) {
-			uncommitted.set(
-				entry.el,
-				FRAGMENT_REF_TRAMPOLINE !== null && entry.ref === FRAGMENT_REF_TRAMPOLINE
-					? (entry.el as FragmentInstance)._currentRef
-					: entry.ref,
-			);
+			markRefUnattached(entry);
 			continue;
 		}
 		queue[write++] = entry;
