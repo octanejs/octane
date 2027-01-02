@@ -169,6 +169,46 @@ export function makeCompiledRouter(
 	});
 }
 
+function WorseErrorView(props: ErrorComponentProps) @{
+	<p class="worse-error">{(props.error as Error).message}</p>
+}
+function WorseNotFoundView(props: NotFoundRouteProps) @{
+	<p class="worse-not-found">{props.data as string}</p>
+}
+
+/** Two routes that fail while they render, and a home route without a page for an error. */
+export function makeFailingRouter(
+	failure: 'error' | 'not-found',
+	pages: { own?: boolean; root?: boolean },
+) {
+	function Fail() {
+		throw failure === 'error' ? new Error('gone') : notFound({ data: 'gone' });
+	}
+	const root = new BaseRootRoute({
+		component: Layout,
+		notFoundComponent: pages.root ? NotFoundView : undefined,
+	});
+	const home = new BaseRoute({ getParentRoute: () => root, path: '/', component: Home });
+	const broken = new BaseRoute({
+		getParentRoute: () => root,
+		path: 'broken',
+		component: Fail,
+		errorComponent: pages.own ? ErrorView : undefined,
+		notFoundComponent: pages.own ? NotFoundView : undefined,
+	});
+	const worse = new BaseRoute({
+		getParentRoute: () => root,
+		path: 'worse',
+		component: Fail,
+		errorComponent: WorseErrorView,
+		notFoundComponent: WorseNotFoundView,
+	});
+	return createRouter({
+		routeTree: root.addChildren([home, broken, worse]),
+		history: createMemoryHistory({ initialEntries: ['/'] }),
+	});
+}
+
 export function makeCompiledFileRouter(initial = '/files/a') {
 	const api = getRouteApi('/files/$id' as any);
 	const root = createRootRoute({ component: Layout });

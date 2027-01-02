@@ -6,6 +6,7 @@ import {
 	Hydrate,
 	trustHTML,
 	useContext,
+	useInitialValue,
 	useLayoutEffect,
 	useRef,
 } from 'octane';
@@ -43,19 +44,32 @@ function CompiledMatches() @{
 	const rootRoute = (router.routesById as any)[rootRouteId];
 	useLayoutEffect(() => setupRouterScrollRestoration(router));
 	useTransitioner(router);
-	@try {
-		// A page from the server keeps its document while something in the root waits.
-		@if (router.ssr) {
+	// A page from the server keeps its document while something in the root waits.
+	@if (router.ssr) {
+		<CompiledMatchesInner />
+	} @else {
+		@try {
 			<CompiledMatchesInner />
-		} @else {
-			@try {
-				<CompiledMatchesInner />
-			} @pending {
-				<CompiledPending route={rootRoute} />
-			}
+		} @pending {
+			<CompiledPending route={rootRoute} />
+		}
+	}
+}
+
+function CompiledMatchesInner() @{
+	const router = useRouter();
+	const matches = usePresentedMatches(router);
+	const rootMatch = matches[0];
+	// Inside this component, so that it also acknowledges a navigation to this error.
+	@try {
+		@if (rootMatch) {
+			<CompiledContext context={matchContext} value={rootMatch.routeId}>
+				<CompiledMatch routeId={rootMatch.routeId} />
+			</CompiledContext>
 		}
 	} @catch (error, reset) {
 		if (router.options.disableGlobalCatchBoundary) throw error;
+		const rootRoute = (router.routesById as any)[rootRouteId];
 		const failure = resolveFailure(error, rootRoute, router, true);
 		<CompiledFailure
 			error={error}
@@ -64,17 +78,6 @@ function CompiledMatches() @{
 			router={router}
 			failure={failure}
 		/>
-	}
-}
-
-function CompiledMatchesInner() @{
-	const router = useRouter();
-	const matches = usePresentedMatches(router);
-	const rootMatch = matches[0];
-	@if (rootMatch) {
-		<CompiledContext context={matchContext} value={rootMatch.routeId}>
-			<CompiledMatch routeId={rootMatch.routeId} />
-		</CompiledContext>
 	}
 }
 
@@ -148,7 +151,10 @@ function CompiledMatchContent(props: { route: any; routeId: string; noSsr: boole
 		<CompiledMatchInner routeId={props.routeId} noSsr={props.noSsr} />
 	} @catch (error, reset) {
 		const router = useRouter();
-		const failure = resolveFailure(error, props.route, router, false);
+		// The boundary stays when another route takes this place. Its content is still the
+		// error of the route that failed, until CompiledFailure resets it.
+		const failedRoute = useInitialValue(props.route);
+		const failure = resolveFailure(error, failedRoute, router, false);
 		<CompiledFailure
 			error={error}
 			reset={reset}
@@ -166,10 +172,12 @@ function resolveFailure(error: any, route: any, router: AnyRouter, global: boole
 	const notFoundComponent = route.isRoot
 		? (route.options.notFoundComponent ?? router.options.notFoundRoute?.options.component)
 		: route.options.notFoundComponent;
-	const missing = isNotFound(error);
+	const missing = !global && isNotFound(error);
 	if (missing) {
+		// The nearest route with a page for it takes an error that names no route.
+		if (!notFoundComponent) throw error;
 		error.routeId ??= route.id;
-		if (!notFoundComponent || error.routeId !== route.id) throw error;
+		if (error.routeId !== route.id) throw error;
 	} else {
 		if (!errorComponent) throw error;
 		// The compatibility owner initializes its reported-error ref to null.
