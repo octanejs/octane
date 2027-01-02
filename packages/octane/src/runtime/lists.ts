@@ -44,7 +44,7 @@ import {
 	enableForSlots,
 	MAP_SLOTS_USED,
 } from '../capability-flags.js';
-import { CONTEXT_DEPENDENCIES, isHostContextRequest } from './context.js';
+import { CONTEXT_DEPENDENCIES, invalidateCompilerMemo, isHostContextRequest } from './context.js';
 import { CURSOR, isRendererHydrationStyle, auditHydrationProbe } from './hydration.js';
 import {
 	createBlock,
@@ -57,6 +57,7 @@ import {
 import {
 	discardSignalRetryItem,
 	CURRENT_BLOCK,
+	CURRENT_SCOPE,
 	setCurrentBlock,
 	ROOT_RENDER_TRANSACTION,
 	preserveRootCreatedDom,
@@ -1224,9 +1225,15 @@ function finishRows(outer: number, from: number, mark: number, fill: ForSlot | n
 function carryRows(mark: number, held: SuspenseException[], fill: ForSlot | null): void {
 	let outer = -1;
 	let from = -1;
+	// The body around the list has returned and may have cached that the list is
+	// up to date for these items. A fill that ends early isn't.
+	const scope = CURRENT_SCOPE!;
 	const close = (error: unknown): unknown => {
 		const thrown = closeRows(outer, from, error);
-		if (fill !== null && thrown !== null) discardFill(fill, fill.tail, thrown, false, null);
+		if (fill !== null && thrown !== null) {
+			discardFill(fill, fill.tail, thrown, false, null);
+			invalidateCompilerMemo(scope);
+		}
 		return thrown;
 	};
 	wrapSliceBoundary(
@@ -1255,6 +1262,7 @@ function carryRows(mark: number, held: SuspenseException[], fill: ForSlot | null
 					if (held.length !== 0) discardFill(fill, fill.tail, held[0], false, null);
 					else if (HOST_BODY && fill.adopt !== null)
 						discardFill(fill, fill.tail, null, false, null);
+					invalidateCompilerMemo(scope);
 				},
 		deferRowSuspension,
 	);
