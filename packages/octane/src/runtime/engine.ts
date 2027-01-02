@@ -1785,8 +1785,7 @@ export function commitRootRenders(): void {
 					)
 						clearSignalRetryOwners(owner);
 				}
-				const deferredNativeAcceptance =
-					capture !== null && acceptNativeCapture(capture, owner, true);
+				const deferredNativeAcceptance = capture !== null && acceptNativeCapture(capture, owner);
 				if (HOOK_CELLS_USED && transaction.cells !== null) commitHookCells(transaction.cells);
 				// Values dropped rounds created were for work that has now committed.
 				if (
@@ -1868,6 +1867,9 @@ export function commitRootRenders(): void {
 					// After the flush that newer updates have scheduled.
 					queueMicrotask(() => queueMicrotask(requeueMissed));
 				const split = REF_ATTACH_DRIVER ? refAttachQueue.length : 0;
+				// The ops above can hide content, or attach the refs of content they show.
+				if (REF_ATTACH_DRIVER && NATIVE_READ_PUBLICATIONS && capture !== null)
+					NATIVE_READ_PUBLICATIONS.replayDeferredRefs(capture, owner);
 				if (CAPTURE_DRIVER && capture !== null)
 					CAPTURE_DRIVER.splice(capture, deferredNativeAcceptance);
 				if (REF_ATTACH_DRIVER && split > refsAt) placeCommitRefs(refsAt, split);

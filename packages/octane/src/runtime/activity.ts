@@ -31,6 +31,7 @@ import {
 	RENDERER_REGION_OWNER_COUNT,
 	setUnattachedRef,
 	UNATTACHED_REFS,
+	NATIVE_READ_PUBLICATIONS,
 } from './drivers.js';
 import {
 	EFFECT_HOOKS,
@@ -742,6 +743,8 @@ function detachHiddenRef(ref: any, el: Element | FragmentInstance, scope: Scope)
 	// It never got its element: a render that was dropped queued its attach.
 	if (UNATTACHED_REFS !== null && UNATTACHED_REFS.get(el) === ref) return;
 	setUnattachedRef(el, ref);
+	// Nor if a newer render held its attach back.
+	if (NATIVE_READ_PUBLICATIONS && NATIVE_READ_PUBLICATIONS.unpublishedRef(el, ref)) return;
 	try {
 		commitRef(ref, null, el);
 	} catch (err) {

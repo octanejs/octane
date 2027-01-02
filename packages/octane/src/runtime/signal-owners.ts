@@ -86,6 +86,7 @@ import {
 	journalRootProperty,
 	maximumUpdateDepthError,
 	RENDER_PHASE_UPDATE_LIMIT,
+	refAttachQueue,
 } from './engine.js';
 import { INSERTION, LAYOUT, PASSIVE, blockIsAncestorOf } from './effects.js';
 import { registerHookCleanup } from './hooks.js';
@@ -1359,18 +1360,13 @@ export function inspectNativeReadScope(
 export function acceptNativeCapture(
 	capture: OffscreenCapture,
 	owner: RootRenderOwner | undefined,
-	replayRootRefs = false,
 ): boolean {
 	if (!NATIVE_READ_DRIVER) return false;
 	const native = NATIVE_READ_DRIVER.acceptCapture(capture);
 	if (owner === undefined) return false;
 	if (native) owner.hasNativePublication = true;
 	if (!COMMIT_WORK) return false;
-	const replays =
-		replayRootRefs && REF_ATTACH_DRIVER && NATIVE_READ_PUBLICATIONS
-			? NATIVE_READ_PUBLICATIONS.replayDeferredRefs(capture, owner)
-			: false;
-	if (native || replays || owner.hasNativePublication) {
+	if (native || owner.hasNativePublication) {
 		ensureNativeReadPublications().stampPublication(owner, [
 			capture.effects[INSERTION],
 			capture.effects[LAYOUT],
@@ -1386,18 +1382,18 @@ export function acceptNativeCapture(
 export function replayNativeUnpublishedRefs(
 	capture: OffscreenCapture,
 	owner: RootRenderOwner,
-): boolean {
+): void {
 	const publications = NATIVE_READ_PUBLICATIONS!;
 	const pending = publications.deferredRefEntries(owner);
-	if (pending === undefined || owner.current === null || owner.disposed) return false;
-	const queued = new Set(capture.refs.map((entry) => entry.el));
+	if (pending === undefined || owner.current === null || owner.disposed) return;
+	const queued = new Set([...refAttachQueue, ...capture.refs].map((entry) => entry.el));
 	const current: SuspenseRefEntry[] = [];
 	collectVisibleSubtreeRefs(owner.current, current);
 	for (const entry of current) {
 		const skipped = pending.get(entry.el) as RefAttach | undefined;
 		if (skipped === undefined || queued.has(entry.el) || blockSubtreeDisposed(entry.scope.block))
 			continue;
-		capture.refs.push({
+		const replay: RefAttach = {
 			ref:
 				FRAGMENT_REF_TRAMPOLINE !== null && skipped.ref === FRAGMENT_REF_TRAMPOLINE
 					? FRAGMENT_REF_TRAMPOLINE
@@ -1405,14 +1401,15 @@ export function replayNativeUnpublishedRefs(
 			el: entry.el,
 			block: entry.scope.block,
 			op: 0,
-		});
+		};
+		capture.refs.push(replay);
+		publications.stampQueuedPublication(owner, replay);
 		queued.add(entry.el);
 	}
 	for (const [target, receipt] of pending) {
 		if (blockSubtreeDisposed((receipt as RefAttach).block))
 			publications.forgetUnpublishedRef(target);
 	}
-	return true;
 }
 
 /** @internal Called from a compiler-generated synchronous finally block. */
