@@ -1789,7 +1789,7 @@ export function createStore(
 		}, 1000);
 	}
 
-	/** Whether the record was deleted, and no late reply brought it back. */
+	/** Whether the record was deleted, and nothing brought it back. */
 	function isGone(key: string, { writes }: Echoes): boolean {
 		const { write, entityId } = writes[0]!;
 		// A restored record can show in a read without being in the shared table.
@@ -4191,12 +4191,17 @@ export function createStore(
 			echo.until = hostNow() + 5000;
 			operation.replied = record;
 		}
+		// The server handled the write before the record was deleted, unless that created it again.
+		const gone =
+			effect &&
+			!held &&
+			removedAt(recordKey(effect.entity, operation.entityId)) > operation.madeSeq;
 		if (conflict) {
 			operation.overtaken = true;
 		} else if (effect?.kind === 'remove') {
 			deleteRecord(effect.entity, operation.entityId, reload);
 			local = true;
-		} else if (effect && record !== null) {
+		} else if (effect && record !== null && !gone) {
 			const created = effect.kind === 'create';
 			const row = ahead ? held!.value : record;
 			putRecord(effect.entity, row, operation.settledSeq, null, reload, created, operation);
