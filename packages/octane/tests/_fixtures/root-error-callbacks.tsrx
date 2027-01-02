@@ -485,11 +485,14 @@ export interface FailsBetweenSectionsProps extends Pick<HidingCleanupProps, 'err
 		remove: () => void;
 		before: (count: number) => void;
 		after: (count: number) => void;
+		reset?: () => void;
 	};
 	ownPending: boolean;
 	/** The error of a second cleanup, which runs when the @catch takes the place of the content. */
 	restError?: Error;
-	/** What the @catch loads for an error message. It shows at once if there is nothing. */
+	/** The error of a second cleanup, which fails after the commit. */
+	lateError?: Error;
+	/** What the @catch loads for an error message, and for what came back. It shows at once if there is nothing. */
 	details: Record<string, Promise<string> | undefined>;
 	onCommit: (entry: string) => void;
 }
@@ -532,6 +535,9 @@ function FailingContent(props: FailsBetweenSectionsProps) @{
 		} @else {
 			<>
 				<FailingCleanup phase="layout" error={props.error} />
+				@if (props.lateError) {
+					<FailingCleanup phase="passive" error={props.lateError} />
+				}
 				<FailsOnDemand api={props.api} text="|ready" />
 			</>
 		}
@@ -544,7 +550,8 @@ function FailingContent(props: FailsBetweenSectionsProps) @{
 function DetailsOfError(props: { error: Error; details: FailsBetweenSectionsProps['details'] }) @{
 	const details = props.details[props.error.message];
 	const text = details ? use(details) : 'at once';
-	<span>{(props.error.message + ' ' + text) as string}</span>
+	const more = props.details[text];
+	<span>{(props.error.message + ' ' + text + (more ? ' ' + use(more) : '')) as string}</span>
 }
 
 /** One commit updates both sections and replaces the content between them. */
@@ -563,7 +570,8 @@ export function FailsBetweenSectionsHost(props: FailsBetweenSectionsProps) @{
 			} @else {
 				@try {
 					<FailingContent {...props} />
-				} @catch (error) {
+				} @catch (error, reset) {
+					props.api.reset = reset;
 					<DetailsOfError error={error as Error} details={props.details} />
 				}
 			}
