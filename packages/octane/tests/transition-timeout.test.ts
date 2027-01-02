@@ -1,12 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { installTestClock, type TestClock } from 'octane/testing';
 import { mount, act } from './_helpers';
-import { startTransition } from '../src/index.js';
+import { flushSync, startTransition } from '../src/index.js';
 import {
 	setTransitionFallbackTimeout,
 	getTransitionFallbackTimeout,
 } from '../src/internal/client.js';
 import {
+	ListWithDetails,
 	TimedEntangledSupersession,
 	TimedHiddenDependentGroup,
 	TimedHiddenRetrySupersession,
@@ -860,5 +861,109 @@ describe('useTransition — transition-timeout fallback', () => {
 
 	it('defaults to holding already-visible content without a fallback timeout', () => {
 		expect(getTransitionFallbackTimeout()).toBe(Infinity);
+	});
+});
+
+describe('useTransition — content behind the fallback of an outer boundary', () => {
+	type Part = 'list' | 'details';
+
+	beforeEach(() => {
+		clock = installTestClock();
+	});
+	afterEach(() => {
+		clock.uninstall();
+	});
+
+	/** Each change asks for new data, which `answer` delivers as 'list 1', 'list 2', ... */
+	function mountList() {
+		const data = new Map<string, Deferred<string>>();
+		const count = { list: 0, details: 0 };
+		const set = {} as Record<Part, (promise: Promise<string>) => void> & {
+			start(change: () => void): void;
+		};
+		const r = mount(ListWithDetails as any, { set, initialPromise: fulfilled('old') });
+		const change = (...parts: Part[]) => {
+			for (const part of parts) {
+				const next = deferred<string>();
+				data.set(`${part} ${++count[part]}`, next);
+				set[part](next.promise);
+			}
+		};
+		return {
+			transition: (...parts: Part[]) => set.start(() => change(...parts)),
+			urgent: (...parts: Part[]) => flushSync(() => change(...parts)),
+			async answer(...names: string[]) {
+				for (const name of names) data.get(name)!.resolve(name);
+				// Content behind a fallback can wait for the reveal budget.
+				await clock.advance(400);
+			},
+			shown: () =>
+				[...r.container.querySelectorAll<HTMLElement>('span')]
+					.filter((span) => span.closest('[style*="none"]') === null)
+					.map((span) => span.textContent)
+					.join(', '),
+			unmount: () => r.unmount(),
+		};
+	}
+
+	it('keeps a transition that starts while the fallback shows', async () => {
+		const page = mountList();
+		page.urgent('list');
+		page.transition('details');
+		await clock.settle();
+		expect(page.shown()).toBe('idle, list loading');
+		await page.answer('list 1', 'details 1');
+		expect(page.shown()).toBe('idle, list 1, details 1');
+		page.unmount();
+	});
+
+	it('ends a transition whose update an urgent one replaced', async () => {
+		const page = mountList();
+		page.transition('details', 'list');
+		await clock.settle();
+		expect(page.shown()).toBe('busy, old, old');
+		page.urgent('list');
+		await clock.settle();
+		for (const name of ['details 1', 'list 1', 'list 2']) await page.answer(name);
+		expect(page.shown()).toBe('idle, list 2, details 1');
+		page.unmount();
+	});
+
+	it('ends a transition that began to wait before the fallback showed', async () => {
+		const page = mountList();
+		page.transition('details');
+		await clock.settle();
+		expect(page.shown()).toBe('busy, old, old');
+		page.urgent('list');
+		await clock.settle();
+		page.urgent('details');
+		await clock.settle();
+		expect(page.shown()).toBe('idle, list loading');
+		await page.answer('list 1');
+		expect(page.shown()).toBe('idle, list 1, details loading');
+		await page.answer('details 2');
+		expect(page.shown()).toBe('idle, list 1, details 2');
+		page.unmount();
+	});
+
+	it('shows the fallback after the timeout and then waits without rendering', async () => {
+		const previousTimeout = getTransitionFallbackTimeout();
+		setTransitionFallbackTimeout(100);
+		const page = mountList();
+		try {
+			page.transition('list', 'details');
+			await clock.advance(50);
+			expect(page.shown()).toBe('busy, old, old');
+			// Each timeout used to start the next one, and the old content stayed.
+			await clock.advance(1_000);
+			expect(page.shown()).toBe('busy, list loading');
+			await page.answer('list 1');
+			expect(page.shown()).toBe('idle, list 1, details loading');
+			await page.answer('details 1');
+			expect(page.shown()).toBe('idle, list 1, details 1');
+		} finally {
+			page.unmount();
+			setTransitionFallbackTimeout(previousTimeout);
+		}
 	});
 });

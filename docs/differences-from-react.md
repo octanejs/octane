@@ -2376,7 +2376,8 @@ Deletion-phase teardown errors (effect cleanups and
 ref detaches thrown while a subtree unmounts) keep their existing boundary
 routing and report through the same callbacks: boundary-claimed →
 `onCaughtError`, unclaimed → `onUncaughtError` (else the default
-`console.error`).
+`console.error`). Without an `onCaughtError`, `console.error` gets those that no
+boundary shows, and the first error once that of a cleanup has taken its place.
 
 In non-suspending renders, first-mount and parent-driven catches report the
 original error once after the fallback commits, including its refs and layout
