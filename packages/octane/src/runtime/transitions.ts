@@ -1413,8 +1413,7 @@ function renderDroppedTransaction(
 ): void {
 	const owner = transaction.owner;
 	restoreTransitionMemos(transaction, true);
-	// The retry of a root that waits must reach what the drop left behind a memo.
-	if (!transaction.aborted) rollbackRootRender(transaction, owner.wakeable === null);
+	if (!transaction.aborted) rollbackRootRender(transaction);
 	// Later origins in this drain render, and commit, in a transaction of their own.
 	if (owner.transaction === transaction) owner.transaction = null;
 	// The scheduled Blocks this drain rendered in the dropped transaction.
@@ -1502,8 +1501,8 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
 	if (owner.current !== null) SLICE_STARTS?.delete(owner.current);
 	const previous = rootRequestBatch(owner);
 	const batch = render && isTransitionUpdateContext() ? transitionActionBatchForUpdate() : null;
-	// The first render of a root is synchronous.
-	const root = owner.current?.disposed === false ? owner.current : null;
+	// Until a root shows something, its requests render at once.
+	const root = owner.current?.mounted && !owner.current.disposed ? owner.current : null;
 	owner.requestBatch = root === null ? null : batch;
 	owner.followsUrgent = urgentRequestWaits(owner);
 	if (batch !== null && root !== null) {

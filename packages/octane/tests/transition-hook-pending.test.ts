@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createRoot, flushSync, startTransition } from '../src/index.js';
 import { act, mount } from './_helpers';
 import {
+	ButtonPage,
 	MemoSearchPage,
 	PageWithDialog,
 	PendingPair,
@@ -344,6 +345,17 @@ describe('a transition that starts while a deferred value loads', () => {
 		await step(() => controls.setHidden(false), `note, results b, count ${count}`);
 		unmount();
 	});
+});
+
+it('is pending at once when a memo child starts its transition in flushSync', async () => {
+	const controls = {} as SearchControls;
+	const data = Promise.withResolvers<string>();
+	const root = mount(ButtonPage, { controls, load: () => data.promise });
+	flushSync(() => controls.startPage(() => controls.setQuery('b')));
+	expect(root.container.textContent).toBe('savingresults a');
+	await act(() => data.resolve('results b'));
+	expect(root.container.textContent).toBe('saveresults b');
+	root.unmount();
 });
 
 describe('a transition started while the render that ends the last one is paused', () => {

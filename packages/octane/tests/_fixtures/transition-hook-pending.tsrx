@@ -85,6 +85,26 @@ export function MemoSearchPage(props: SearchProps) @{
 	</main>
 }
 
+const MemoButton = memo(function SaveButton(props: { controls: SearchControls }) @{
+	const [pending, start] = useTransition();
+	props.controls.startPage = start;
+	<button>{pending ? 'saving' : 'save'}</button>
+});
+
+/** The state and its data are in the page, the hook that changes them in a `memo` child. */
+export function ButtonPage(props: SearchProps) @{
+	const [query, setQuery] = useState('a');
+	props.controls.setQuery = setQuery;
+	<main>
+		<MemoButton controls={props.controls} />
+		@try {
+			<Results query={query} load={props.load} />
+		} @pending {
+			<li>{'loading'}</li>
+		}
+	</main>
+}
+
 type RowProps = { index: number; pending: boolean; render(index: number, pending: boolean): void };
 
 function SlowRow(props: RowProps) @{

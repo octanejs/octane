@@ -404,6 +404,23 @@ describe.each([
 	});
 });
 
+it('shows the last of two requests of a new root while an Action is open', async () => {
+	const saved = deferred();
+	const container = document.createElement('div');
+	const root = createRoot(container);
+	startTransition(async () => void (await saved.promise));
+	await act(() =>
+		startTransition(() => {
+			root.render(h('p', null, 'first'));
+			root.render(h('p', null, 'second'));
+		}),
+	);
+	expect(container.textContent).toBe('second');
+	await act(() => saved.resolve(''));
+	expect(container.textContent).toBe('second');
+	root.unmount();
+});
+
 it('keeps a useOptimistic value until a held transition root.render commits', async () => {
 	const data = deferred();
 	let root!: Root;
