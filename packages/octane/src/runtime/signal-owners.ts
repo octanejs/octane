@@ -811,6 +811,11 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 						? structuralSignalInstanceKey(scope, signalSite, undefined, false)
 						: rootSignalInstanceKey(ids)),
 			};
+			// A retry owner must not keep an abandoned renderer tree alive. This
+			// existing opaque identity object is also its own facade-state token.
+			identity.instanceOwner = identity;
+			// Resolving the author below can ask for this owner.
+			scope.signalOwner = owner = identity;
 			// Directive arms and inline rows own only the declarations they evaluate,
 			// and retire them on removal. A captured declaration of the enclosing
 			// component still resolves to that component's cell. A nested `@{ … }`
@@ -843,16 +848,12 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 				? authorOwner(
 						scope.hooks?.get(CHILDREN_SIGNAL_OWNER) ??
 							((scope as Block).body as any)?.[CHILDREN_SIGNAL_OWNER],
-						documentOwner,
+						identity,
 					)
 				: undefined;
 			if (author !== undefined) identity.enclosingOwner = author;
 			else if (parent !== null)
 				identity.enclosingOwner = scopeSignalOwner(parent) as SignalRendererOwnerIdentity;
-			// A retry owner must not keep an abandoned renderer tree alive. This
-			// existing opaque identity object is also its own facade-state token.
-			identity.instanceOwner = identity;
-			owner = identity;
 		}
 		scope.signalOwner = owner;
 		if (visit !== null) SIGNAL_RETRY_VISIT = visit;
@@ -869,14 +870,21 @@ export function scopeSignalOwner(scope: Scope | null, retry = true): SignalOwner
 	return owner;
 }
 
-/** The recorded author can be any owner, and only a renderer of this document links. */
+/**
+ * The owner that `owner` links to for children of `author`. That can be any
+ * owner, and only a renderer of this document links. An author below `owner`,
+ * such as one row of a list that the list's provider shows alone, links to
+ * `owner` already.
+ */
 function authorOwner(
 	author: any,
-	documentOwner: SignalOwner,
+	owner: SignalRendererOwnerIdentity,
 ): SignalRendererOwnerIdentity | undefined {
 	// Children marked in a deferred frame recorded its scope (deferredOwnerToken).
 	if (author instanceof ScopeImpl || author instanceof BlockImpl) author = scopeSignalOwner(author);
-	return author?.documentOwner === documentOwner ? author : undefined;
+	if (author?.documentOwner !== owner.documentOwner) return undefined;
+	for (let link = author; link; link = link.enclosingOwner) if (link === owner) return undefined;
+	return author;
 }
 
 /**
@@ -887,18 +895,22 @@ function authorOwner(
  * A signal read during that evaluation has created the scope's owner already.
  */
 export function linkAuthoredChildren(scope: Scope, children: any): void {
-	const owner = scope.signalOwner;
 	let author = children[CHILDREN_SIGNAL_OWNER];
 	// Children evaluated in this scope recorded the scope itself.
-	if (author === null || author === scope || author === owner) author = undefined;
+	if (author === null || author === scope || author === scope.signalOwner) author = undefined;
 	const previous = scope.hooks?.get(CHILDREN_SIGNAL_OWNER);
-	if (author === previous) return;
+	if (author === previous || (author && author === previous?.signalOwner)) return;
+	// An author below this scope leaves the link as it is, so it needs one.
+	const owner = previous ? scopeSignalOwner(scope) : scope.signalOwner;
 	// A dropped render leaves the children that stay with their own author.
 	journalUndo(() => ensureHooks(scope).set(CHILDREN_SIGNAL_OWNER, previous));
 	ensureHooks(scope).set(CHILDREN_SIGNAL_OWNER, author);
-	const enclosing = owner ? authorOwner(author, owner.documentOwner) : undefined;
+	if (!owner) return;
+	const identity = owner as SignalRendererOwnerIdentity & {
+		enclosingOwner?: SignalRendererOwnerIdentity;
+	};
+	const enclosing = authorOwner(author, identity);
 	if (enclosing === undefined) return;
-	const identity = owner as { enclosingOwner?: SignalRendererOwnerIdentity };
 	journalRootProperty(identity, 'enclosingOwner', identity.enclosingOwner);
 	identity.enclosingOwner = enclosing;
 }

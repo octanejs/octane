@@ -1668,4 +1668,51 @@ export function App(props) @{
 			}
 		},
 	);
+
+	// The panel's children are written below the provider that then shows them,
+	// so their author already belongs to the provider's children.
+	it.each(MODES.flatMap((mode) => [[], ['first']].map((items) => ({ items, ...mode }))))(
+		'updates one in a part of the children that the provider shows alone, after $items ($name)',
+		async ({ items, ...mode }) => {
+			const shown = { items };
+			const view = await mountClient(
+				`import { createContext, useState } from 'octane';
+import { signal$ } from 'octane/signals';
+const Theme = createContext('none');
+function Panel(props) @{
+ <section><button class="alone" onClick={() => props.showAlone(() => props.children)}>alone</button>{props.children}</section>
+}
+function Frame(props) {
+ return <Theme value="a">{props.alone ?? props.children}</Theme>;
+}
+export function App(props) @{
+ const count$ = signal$(3);
+ const [alone, setAlone] = useState(null);
+ <main>
+  <Frame alone={alone}>
+   @for (const row of ['one', 'two']; key row) {
+    <Panel showAlone={setAlone}>
+     @for (const item of props.shown.items; key item) { <output>{count$.get() as string}</output> }
+    </Panel>
+   }
+  </Frame>
+  <button class="add" onClick={() => count$.set(count$.get() + 1)}>add</button>
+ </main>
+}`,
+				mode,
+				{ shown },
+			);
+			try {
+				expect(view.texts()).toEqual([...items, ...items].map(() => '3'));
+				view.click('.alone');
+				shown.items = ['second', 'third'];
+				view.update({});
+				expect(view.texts()).toEqual(['3', '3']);
+				view.click('.add');
+				expect(view.texts()).toEqual(['4', '4']);
+			} finally {
+				view.unmount();
+			}
+		},
+	);
 });
