@@ -986,7 +986,6 @@ export function settleTurns(): void {
 			continue;
 		}
 		TRANSITION_WAITS!.delete(wait);
-		finishTransitionHookBatch(group);
 	}
 }
 
@@ -1372,13 +1371,6 @@ export function dropTransitionRender(transaction: RootRenderTransaction, resumed
 				requestBatch.blocks.some((b) => b !== root && b.idState.renderOwner === owner),
 			generation,
 		);
-	// Other transitions rendered in it too. Those that don't wait render again now,
-	// except the blocks that still wait for their turn in this drain.
-	if (!holders.includes(owner))
-		for (const batch of transaction.batches ?? [])
-			if (!batches.includes(batch) && transitionBatchReady(batch, owner))
-				for (const block of batch.blocks)
-					if (!block.pending && block.idState.renderOwner === owner) scheduleRender(block);
 	// Signals are shared by every root. Another root that rendered a batch with
 	// pending signals that this one now holds waits with it, rather than commit
 	// those signals alone.
@@ -1521,7 +1513,10 @@ export function supersedeRootRequest(owner: RootRenderOwner, render: boolean): v
  */
 export function requestWaits(owner: RootRenderOwner): boolean {
 	const batch = rootRequestBatch(owner);
-	return batch !== null && (!transitionBatchReady(batch, owner) || urgentRequestWaits(owner));
+	if (batch === null) return false;
+	// flushSync and act also render it while the callback that made it still runs.
+	const open = syncFlush && ACTIVE_TRANSITION_ACTION_BATCH !== null && batch.suspended === 0;
+	return (!open && !transitionBatchReady(batch, owner)) || urgentRequestWaits(owner);
 }
 
 function urgentRequestWaits(owner: RootRenderOwner): boolean {

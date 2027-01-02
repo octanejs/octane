@@ -2482,6 +2482,10 @@ export function scheduleTransitionTask(): void {
 export function adoptTransitionQueue(drain?: boolean): void {
 	transitionTask = 0;
 	if (TRANSITION_SUSPENSE_DRIVER && drain === true) TRANSITION_SUSPENSE_DRIVER.takeTurns(true);
+	// The callback that runs can have made requests that render now (requestWaits).
+	if (TRANSITION_ROOT_DRIVER && drain === true)
+		for (const { idState } of ACTIVE_TRANSITION_ACTION_BATCH?.blocks ?? [])
+			if (idState.renderOwner?.requestBatch) idState.renderOwner.retry();
 	for (let i = 0; i < TRANSITION_QUEUE.length; i++) QUEUE.push(TRANSITION_QUEUE[i]);
 	TRANSITION_QUEUE.length = 0;
 	// Rendered-cue marks only matter while their blocks wait; release the blocks.
@@ -6377,24 +6381,15 @@ export function runDeferredSwaps(): void {
 	// that ends this task rather than posting another.
 	TRANSITION_TASK_ACTIVE = true;
 	let roots: RootRenderOwner[] | null = null;
-	const swaps = new Map<RootRenderOwner | undefined, DeferredSlot<any>[]>();
+	// As in React, a deferred value does not join an action that is still open.
+	const action = IN_FLIGHT_TRANSITION_ACTION_BATCH;
+	IN_FLIGHT_TRANSITION_ACTION_BATCH = null;
 	try {
 		for (let i = 0; i < slots.length; i++) {
-			const root = swapDeferredValue(slots[i], swaps);
+			const root = swapDeferredValue(slots[i]);
 			if (root !== null && !(roots ??= []).includes(root)) roots.push(root);
 		}
-		// As in React, the values one root defers share a transition, and it does not join an
-		// action that is still open.
-		const action = IN_FLIGHT_TRANSITION_ACTION_BATCH;
-		IN_FLIGHT_TRANSITION_ACTION_BATCH = null;
-		try {
-			for (const list of swaps.values())
-				startTransition(() => {
-					for (const slot of list) scheduleDeferredSwap(slot);
-				});
-		} finally {
-			IN_FLIGHT_TRANSITION_ACTION_BATCH = action;
-		}
+		IN_FLIGHT_TRANSITION_ACTION_BATCH = action;
 		// One deferred attempt per held root. A second would roll back the first,
 		// and its suspension would stop watching the attempt that spawned both.
 		if (roots !== null)
@@ -6418,10 +6413,7 @@ export function runDeferredSwaps(): void {
 }
 
 /** Swap `s`, or return the held root its rolled-back render left to retry deferred. */
-function swapDeferredValue<T>(
-	s: DeferredSlot<T>,
-	swaps: Map<RootRenderOwner | undefined, DeferredSlot<any>[]>,
-): RootRenderOwner | null {
+function swapDeferredValue<T>(s: DeferredSlot<T>): RootRenderOwner | null {
 	// A duplicate entry finds `scheduled` clear.
 	if (!s.scheduled) return null;
 	s.scheduled = false;
@@ -6445,31 +6437,25 @@ function swapDeferredValue<T>(
 	// useTransition listeners (tickTransitionCount) BEFORE running fn, and
 	// those listeners scheduleRender their own blocks — which must NOT be
 	// tagged as deferred passes.
-	const owner = s.block.idState.renderOwner;
-	const slots = swaps.get(owner);
-	if (slots === undefined) swaps.set(owner, [s]);
-	else slots.push(s);
+	startTransition(() => {
+		DEFERRED_SPAWN = true;
+		try {
+			// A hold of this transition renders the swap again when it retries.
+			const batch = ACTIVE_TRANSITION_ACTION_BATCH!;
+			// A newer value joins the older one's transition, as a second update of one state does.
+			const group = joinEarlierTransition(s.swap, batch);
+			noteTransitionBlock(group, s.block);
+			s.swap = batch;
+			s.swapValue = s.next;
+			if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
+				__profileSchedule(s.block, 'deferred-value', s.profileSlot);
+			// A transition that waits renders it in its next turn.
+			if (group.suspended === 0) scheduleRender(s.block);
+		} finally {
+			DEFERRED_SPAWN = false;
+		}
+	});
 	return null;
-}
-
-/** Runs in the swap's transition. */
-function scheduleDeferredSwap<T>(s: DeferredSlot<T>): void {
-	DEFERRED_SPAWN = true;
-	try {
-		// A hold of this transition renders the swap again when it retries.
-		const batch = ACTIVE_TRANSITION_ACTION_BATCH!;
-		// A newer value joins the older one's transition, as a second update of one state does.
-		const group = joinEarlierTransition(s.swap, batch);
-		noteTransitionBlock(group, s.block);
-		s.swap = batch;
-		s.swapValue = s.next;
-		if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
-			__profileSchedule(s.block, 'deferred-value', s.profileSlot);
-		// A transition that waits renders it in its next turn.
-		if (group.suspended === 0) scheduleRender(s.block);
-	} finally {
-		DEFERRED_SPAWN = false;
-	}
 }
 
 /** Disconnect the committed identities, including refs replaced by this render. */

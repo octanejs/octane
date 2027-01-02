@@ -404,6 +404,25 @@ describe.each([
 	});
 });
 
+// A test library renders like this, and looks at the page inside the callback.
+it.each<[string, (fn: () => void) => unknown]>([
+	['flushSync', flushSync],
+	['act', act],
+])('renders a request in %s although the callback that makes it still runs', async (_name, run) => {
+	const { root, container } = mount(Burner, { ms: 0 });
+	const seen: Array<string | null> = [];
+	const show = (tree: any) =>
+		startTransition(() => {
+			run(() => root.render(tree));
+			seen.push(container.textContent);
+		});
+	show(h(Suspense, { fallback: 'loading' }, h(Lazy, { promise: new Promise<string>(() => {}) })));
+	show(h('p', null, 'next page'));
+	expect(seen).toEqual(['loading', 'next page']);
+	await act(async () => {});
+	expect(container.textContent).toBe('next page');
+});
+
 it('shows the last of two requests of a new root while an Action is open', async () => {
 	const saved = deferred();
 	const container = document.createElement('div');
