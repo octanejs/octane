@@ -607,6 +607,21 @@ export ${component('App({ title })', page, returned)}`;
 		mounted.unmount();
 	});
 
+	// The same deeper in the row. In these three elements HTML is allowed.
+	it.each([
+		['div in it', '<a key={t} id="row"><div><title>{t}</title></div></a>', 'div > title'],
+		['meta in it', '<a key={t} id="row"><meta name="m" content={t} /></a>', 'meta'],
+		['div in a fragment in it', '<a key={t} id="row"><g /><><div>{t}</div></></a>', 'g + div'],
+		['div in a <desc>', '<g key={t} id="row"><desc><div>{t}</div></desc></g>', 'desc > div'],
+		['div in HTML', '<g key={t} id="row"><foreignObject><div>{t}</div></foreignObject></g>', 'div'],
+	])('renders a row in an SVG with a %s', (_name, row, inside) => {
+		const { client } = load(`<svg>{[title].map((t) => ${row})}</svg>`);
+		const mounted = mount(client, { title: 'one' });
+		expect(mounted.find(`svg > #row ${inside}`)).not.toBe(null);
+		expect(headElements().filter(([hoisted]) => hoisted)).toEqual([]);
+		mounted.unmount();
+	});
+
 	function expectHydrates(client: any, server: any) {
 		const container = document.createElement('div');
 		document.body.appendChild(container);

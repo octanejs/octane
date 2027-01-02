@@ -2717,6 +2717,15 @@ function elementTagName(node) {
 	return node.id?.name || node.openingElement?.name?.name || null;
 }
 
+/** Whether the parser of an svg template would leave the svg at `node` or within it. */
+function leavesSvg(node) {
+	const tag = elementTagName(node) ?? jsxTagName(node);
+	if (SVG_BREAKOUT_TAGS.has(tag)) return true;
+	if (tag === 'foreignObject' || tag === 'desc' || tag === 'title') return false;
+	// A component's children have templates of their own.
+	return !isComponentTag(node) && !!node.children?.some(leavesSvg);
+}
+
 function isNonHtmlRootTag(node) {
 	const t = elementTagName(node);
 	return t === 'svg' || t === 'math' || (t !== null && SVG_ONLY_TAGS.has(t));
@@ -32624,9 +32633,9 @@ function planJsx(
 				: (parentNs === 'html' || parentNs === 'opaque') && fragImpliesSvg
 					? 'svg'
 					: parentNs;
-		if (tplNs === 'svg' && jsxNodes.some((n) => SVG_BREAKOUT_TAGS.has(elementTagName(n)))) {
+		// As HTML, an svg-only root such as <g> would show nothing.
+		if (tplNs === 'svg' && jsxNodes.some((n) => !isNonHtmlRootTag(n) && leavesSvg(n)))
 			tplNs = 'html';
-		}
 		if (tplNs === 'opaque') {
 			// Component-destination template whose root tags didn't imply SVG:
 			// resolve the namespace statically when every root pins the same one.
