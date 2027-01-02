@@ -47,6 +47,7 @@ import {
 import { CONTEXT_DEPENDENCIES, invalidateCompilerMemo, isHostContextRequest } from './context.js';
 import { CURSOR, isRendererHydrationStyle, auditHydrationProbe } from './hydration.js';
 import {
+	RENDER_INVALID,
 	createBlock,
 	RETURNED_OUTPUT_SCOPE,
 	setReturnedOutputOwner,
@@ -1111,7 +1112,9 @@ function updateSurvivor<T>(
 		(FOR_BLOCK_USED || MAP_SLOTS_USED) &&
 		pure &&
 		block.props === newItem &&
-		(indexIndependent || block.itemIndex === newIdx)
+		(indexIndependent || block.itemIndex === newIdx) &&
+		// A render that ended early left the row this item, but not its output.
+		block.renderStatus !== RENDER_INVALID
 	) {
 		block.itemIndex = newIdx;
 		block.body = itemBody as ComponentBody;
@@ -1226,12 +1229,12 @@ function carryRows(mark: number, held: SuspenseException[], fill: ForSlot | null
 	let outer = -1;
 	let from = -1;
 	// The body around the list has returned and may have cached that the list is
-	// up to date for these items. A fill that ends early isn't.
+	// up to date for these items. A list whose rows end early isn't.
 	const scope = CURRENT_SCOPE!;
 	const close = (error: unknown): unknown => {
 		const thrown = closeRows(outer, from, error);
-		if (fill !== null && thrown !== null) {
-			discardFill(fill, fill.tail, thrown, false, null);
+		if (thrown !== null) {
+			if (fill !== null) discardFill(fill, fill.tail, thrown, false, null);
 			invalidateCompilerMemo(scope);
 		}
 		return thrown;
@@ -1254,16 +1257,14 @@ function carryRows(mark: number, held: SuspenseException[], fill: ForSlot | null
 		(error) => {
 			throw close(error);
 		},
-		fill === null
-			? null
-			: () => {
-					// A fill with no suspended row is a whole prefix, which a hidden
-					// Activity may keep. An upgrade that did not finish is not.
-					if (held.length !== 0) discardFill(fill, fill.tail, held[0], false, null);
-					else if (HOST_BODY && fill.adopt !== null)
-						discardFill(fill, fill.tail, null, false, null);
-					invalidateCompilerMemo(scope);
-				},
+		() => {
+			invalidateCompilerMemo(scope);
+			if (fill === null) return;
+			// A fill with no suspended row is a whole prefix, which a hidden
+			// Activity may keep. An upgrade that did not finish is not.
+			if (held.length !== 0) discardFill(fill, fill.tail, held[0], false, null);
+			else if (HOST_BODY && fill.adopt !== null) discardFill(fill, fill.tail, null, false, null);
+		},
 		deferRowSuspension,
 	);
 }
@@ -2104,7 +2105,8 @@ export function reconcileKeyed<T>(
 				!rowPure ||
 				block.props !== newItem ||
 				block.body !== itemBody ||
-				block.itemIndex !== prefixLen
+				block.itemIndex !== prefixLen ||
+				block.renderStatus === RENDER_INVALID
 			) {
 				if (TRANSITION_JOURNAL && journalShape && block.itemIndex !== prefixLen) {
 					record = journalForSlot(state, true);
@@ -2188,7 +2190,8 @@ export function reconcileKeyed<T>(
 				!rowPure ||
 				block.props !== newItem ||
 				block.body !== itemBody ||
-				block.itemIndex !== newEnd
+				block.itemIndex !== newEnd ||
+				block.renderStatus === RENDER_INVALID
 			) {
 				if (TRANSITION_JOURNAL && journalShape && block.itemIndex !== newEnd) {
 					record = journalForSlot(state, true);
@@ -2196,7 +2199,13 @@ export function reconcileKeyed<T>(
 				}
 				// Mirror updateSurvivor's pure branch when its body is also unchanged.
 				// Keep profiling and index bookkeeping aligned with that branch.
-				if (rowPure && indexIndependent && block.props === newItem && block.body === itemBody) {
+				if (
+					rowPure &&
+					indexIndependent &&
+					block.props === newItem &&
+					block.body === itemBody &&
+					block.renderStatus !== RENDER_INVALID
+				) {
 					if (typeof __OCTANE_PROFILE_ENABLED__ !== 'undefined' && __OCTANE_PROFILE_ENABLED__)
 						__profileCount(ProfileCounter.LIST_UPDATE);
 					block.itemIndex = newEnd;
@@ -2603,7 +2612,8 @@ export function reconcileKeyed<T>(
 						!rowPure ||
 						cur!.props !== newItem ||
 						cur!.body !== itemBody ||
-						cur!.itemIndex !== newIdx
+						cur!.itemIndex !== newIdx ||
+						cur!.renderStatus === RENDER_INVALID
 					) {
 						if (TRANSITION_JOURNAL && journalShape && cur!.itemIndex !== newIdx) {
 							record = journalForSlot(state, true);
