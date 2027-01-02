@@ -109,6 +109,7 @@ import {
 	type RootRenderFrame,
 	journalUndo,
 	journalRootProperty,
+	journalRootSlot,
 	rollbackRootRender,
 	tickTransitionCount,
 	actScopeDepth,
@@ -1341,6 +1342,8 @@ export function errorBlock(
 /** Mount the boundary's try body, or its catch arm when the body throws. */
 function mountErrorBoundary(state: ErrorSlot, hydration: HydrationCapability | null): void {
 	if (state.block !== null) {
+		// If the content has to wait, the root puts the @catch back.
+		journalRootSlot(state);
 		const previous = state.block;
 		state.block = null;
 		unmountBlock(previous);
@@ -2408,6 +2411,8 @@ export function mountTry(state: TrySlot, claimsRetryOwners = false): void {
 	state.stagedCapture = null;
 	state.stagedEffectDeps = null;
 	state.detachedRefs = null;
+	// If a render that waits is dropped, what shows now comes back.
+	if (state.block !== null) journalRootSlot(state);
 	// Fresh start. If there's leftover state from a prior cycle (e.g. after
 	// catch reset), clear it first. Compare `block` against the tryBlock we are
 	// about to unmount so a visible try body isn't sent through unmountBlock a
@@ -3676,7 +3681,9 @@ function listenForResume(owner: ResumeOwner, thenable: TrackedThenable<any>): vo
 }
 
 function requestReset(state: TrySlot | ErrorSlot): void {
-	if (state.parentBlock.disposed || state.branch !== 0) return;
+	if (state.parentBlock.disposed || state.branch > 0) return;
+	// The content waits behind the @catch. It can have a new request by now.
+	if (state.branch < 0) return scheduleRender(state.parentBlock);
 	if (KEEP_FAILED_DRIVER && (state as TrySlot).tryBlock) {
 		// The error hasn't shown yet, so the kept content only renders again, as in React.
 		HIDDEN_UPDATES++;
