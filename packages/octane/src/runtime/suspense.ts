@@ -4285,7 +4285,8 @@ export function handleRenderError(block: Block, err: any, mode = block.currentRe
 		let b: Block | null = block;
 		while (b) {
 			const h = b.rare?.suspenseHandler;
-			if (h) {
+			// A @catch doesn't wait in its own @try, but in the next boundary.
+			if (h && b.rare!.trySlot?.branch !== 0) {
 				h(err.thenable, block, mode);
 				return;
 			}
