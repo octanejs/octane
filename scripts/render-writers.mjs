@@ -135,6 +135,7 @@ export const WRITERS = new Map(
 		childTextHole: 'fresh',
 		errorBlock: 'fresh',
 		tryBlockCore: 'fresh',
+		placePassthroughArm: 'fresh',
 		ownSlotAnchor: 'fresh',
 		delimitMarkerlessBranch: 'fresh',
 		swapBranchFrontier: 'fresh',

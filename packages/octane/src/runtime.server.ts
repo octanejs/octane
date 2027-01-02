@@ -203,9 +203,7 @@ import {
 } from './html-tree-validation.js';
 import { sanitizeURL, sanitizeURLAttribute } from './sanitize-url.js';
 import {
-	COMPONENT_FLAG_AUTHOR_CHILDREN,
 	COMPONENT_FLAG_BOUNDARY,
-	COMPONENT_FLAGS_AUTHOR_BOUNDARY,
 	hasComponentFlags,
 	markComponentFlags,
 } from './component-flags.js';
@@ -1586,11 +1584,15 @@ export function createScopedElement(
 	const src = (props ?? null) as any;
 	const key = hasElementConfigKey(src) ? '' + src.key : null;
 	const copiedProps = copyScopedElementConfig(type, src);
+	const children = createServerScopedResolver(readChildren);
+	return scopedElementDescriptor(type, copiedProps, key, children, invocationSite);
+}
 
+function createServerScopedResolver(readChildren: () => unknown): () => unknown {
 	let resolved = false;
 	let resolvedScope: SSRScope | null = null;
 	let resolvedChildren: unknown;
-	const children = (): unknown => {
+	return () => {
 		const scope = CURRENT_SCOPE;
 		if (!resolved || resolvedScope !== scope) {
 			const nextChildren = readChildren();
@@ -1600,7 +1602,15 @@ export function createScopedElement(
 		}
 		return resolvedChildren;
 	};
-	return scopedElementDescriptor(type, copiedProps, key, children, invocationSite);
+}
+
+/**
+ * Compiler ABI: the props of a component call whose children are read in the scope
+ * that renders them, as in createScopedElement, but without an element.
+ */
+export function ssrScopedChildren(props: any, readChildren: () => unknown): any {
+	setScopedChildrenResolver(props, createServerScopedResolver(readChildren));
+	return Object.defineProperty(props, 'children', SCOPED_CHILDREN_PROPERTY);
 }
 
 /** @internal Native child deferral with evidence on every resolving scope. */
@@ -5501,8 +5511,10 @@ function serverSignalOwner(
 				SIGNAL_LIST_KEYS = rowKeys;
 			}
 		}
-		owner = Object.freeze(identity);
+		owner = identity;
 		resolved.signalInstances.set(instanceKey, owner);
+	} else if (enclosingOwner !== undefined && owner.enclosingOwner === undefined) {
+		(owner as { enclosingOwner?: SignalRendererOwnerIdentity }).enclosingOwner = enclosingOwner;
 	}
 	return owner;
 }
@@ -6039,7 +6051,7 @@ export function ssrEnterComponent(
 					? serverSignalOwner(pf)
 					: invocationSite === undefined
 						? childrenSignalOwner(comp)
-						: authorChildrenSignalOwner(comp, props),
+						: undefined,
 			compiledOnly,
 		);
 		call.asyncScope = previousIdentityScope;
@@ -6127,6 +6139,12 @@ export function ssrInNamespace(namespace: 'html' | 'svg' | 'mathml', render: () 
 // the client `childrenAsBody`, so the JSX `<Suspense>`/`<ErrorBoundary>` built-ins
 // render their children whichever dialect authored the parent.
 function ssrChildrenHtml(children: unknown, scope: SSRScope, returned = true): string {
+	// A provider or boundary built-in renders them inline in its own frame, so its
+	// owner links to their author's. The client renders a boundary's children in a
+	// slot or try body of their own instead, which links the same way (see
+	// scopeSignalOwner and createHydrateBoundaryBody).
+	const author = SERVER_SIGNAL_BINDINGS_ENABLED ? childrenSignalOwner(children) : undefined;
+	if (author !== undefined) serverSignalOwner(FRAME, undefined, undefined, author);
 	if (typeof children === 'function')
 		// What a boundary's function returns is its returned value, as on the client.
 		return serverComponentOutput(children(undefined, scope), scope, undefined, returned);
@@ -6340,7 +6358,7 @@ const PermanentStaticHydrate = /* @__PURE__ */ markComponentFlags(
 			PERMANENT_STATIC_HYDRATE_DEPTH--;
 		}
 	},
-	COMPONENT_FLAGS_AUTHOR_BOUNDARY,
+	COMPONENT_FLAG_BOUNDARY,
 	'PermanentStaticHydrate',
 );
 
@@ -6449,7 +6467,7 @@ const hydrate = /* @__PURE__ */ markComponentFlags(
 			),
 		);
 	},
-	COMPONENT_FLAGS_AUTHOR_BOUNDARY,
+	COMPONENT_FLAG_BOUNDARY,
 	'Hydrate',
 );
 
@@ -6486,7 +6504,7 @@ export const Suspense = /* @__PURE__ */ markComponentFlags(
 			),
 		);
 	},
-	COMPONENT_FLAGS_AUTHOR_BOUNDARY,
+	COMPONENT_FLAG_BOUNDARY,
 	'Suspense',
 	SUSPENSE_TAG,
 );
@@ -7000,7 +7018,7 @@ export const ViewTransition = /* @__PURE__ */ markComponentFlags(
 			(children !== null && typeof children === 'object' && SERVER_HTML in children);
 		return ssrHtml(unframed ? ssrBlock(body) : body);
 	},
-	COMPONENT_FLAGS_AUTHOR_BOUNDARY,
+	COMPONENT_FLAG_BOUNDARY,
 	'ViewTransition',
 );
 
@@ -7038,7 +7056,7 @@ export const ErrorBoundary = /* @__PURE__ */ markComponentFlags(
 			),
 		);
 	},
-	COMPONENT_FLAGS_AUTHOR_BOUNDARY,
+	COMPONENT_FLAG_BOUNDARY,
 	'ErrorBoundary',
 );
 
@@ -8842,22 +8860,6 @@ function templateInvocationSite(body: unknown): string | undefined {
 // markChildrenBlock (runtime.ts records the same owner).
 function childrenSignalOwner(body: unknown): SignalRendererOwnerIdentity | undefined {
 	return isChildrenBlock(body) ? (body as any)[CHILDREN_SIGNAL_OWNER] : undefined;
-}
-
-// A context provider or boundary built-in renders compiled children inline in
-// its own frame, so its owner links to their author's. The client renders a
-// boundary's children in a slot or try body of their own instead, which links
-// the same way (see scopeSignalOwner and createHydrateBoundaryBody).
-function authorChildrenSignalOwner(
-	comp: unknown,
-	props: { children?: unknown } | null | undefined,
-): SignalRendererOwnerIdentity | undefined {
-	const owner = childrenSignalOwner(props?.children);
-	return owner !== undefined &&
-		((comp as any).$$kind === CONTEXT_TAG ||
-			hasComponentFlags(comp, COMPONENT_FLAG_AUTHOR_CHILDREN))
-		? owner
-		: undefined;
 }
 
 // ---------------------------------------------------------------------------

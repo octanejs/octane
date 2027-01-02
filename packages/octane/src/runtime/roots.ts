@@ -76,6 +76,7 @@ import type {
 	SlotNext,
 	SuspenseRefEntry,
 	ElementDescriptor,
+	TryHandler,
 	TrySlot,
 	RootContainer,
 } from './types.js';
@@ -290,14 +291,19 @@ export function invokeRootErrorHandler(handler: (error: unknown) => void, err: u
 	}
 }
 
-/** Report a boundary-claimed error to the owning root's onCaughtError, if any. */
+/**
+ * Report a boundary-claimed error to the owning root's onCaughtError. False if there is none.
+ * A `render` can throw it again, so it only counts with its @catch. Every other error
+ * happens once: it's reported even if a reset takes the @catch away before it shows.
+ */
 export function registeredReportCaughtError(
 	block: Block | null,
 	err: unknown,
-	caught?: Block | null | void,
-): void {
+	caught?: ReturnType<TryHandler>,
+	render?: boolean,
+): boolean {
 	const h = rootErrorHandlersFor(block)?.onCaughtError;
-	if (h === undefined || caught === null || caught?.disposed) return;
+	if (h === undefined || caught === null || caught === false || caught?.disposed) return false;
 	if (caught !== undefined) {
 		const hiddenBoundary = findSuspenseHiddenTry(caught);
 		if (hiddenBoundary !== null) {
@@ -306,7 +312,13 @@ export function registeredReportCaughtError(
 			// Reuse the boundary reveal queue so a memoized fallback need not render
 			// again, and an abandoned or unmounted catch never reports its old error.
 			const publish = () => {
-				if (caught.disposed) return;
+				// A cleanup's error can take the place of a waiting @catch. This one still counts then.
+				if (
+					render &&
+					caught.disposed &&
+					(!REPLACED_CATCHES.has(caught) || caught.parentBlock!.disposed)
+				)
+					return;
 				const stillHidden = findSuspenseHiddenTry(caught);
 				if (stillHidden !== null) {
 					deferHiddenRevealAction(stillHidden, publish);
@@ -315,10 +327,11 @@ export function registeredReportCaughtError(
 				invokeRootErrorHandler(h, err);
 			};
 			deferHiddenRevealAction(hiddenBoundary, publish);
-			return;
+			return true;
 		}
 	}
 	invokeRootErrorHandler(h, err);
+	return true;
 }
 
 export interface InlineCaughtErrorReport {
@@ -411,6 +424,8 @@ export function registeredEnqueueInlineCaughtError(
 					parked = null;
 					if (pending === null) return;
 					cancelHiddenRevealAction(pending.owner, pending.entry);
+					// The error of a cleanup takes its place, so it never shows.
+					if (REPLACED_CATCHES.has(block)) invokeRootErrorHandler(handler, error);
 				});
 			}
 			parked = { owner: hidden, entry: deferHiddenRevealAction(hidden, action) };

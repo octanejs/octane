@@ -61,7 +61,7 @@ import {
 } from './use.js';
 import { CONTEXT_CHILD, type Context } from './context.js';
 import { CURSOR, isRendererHydrationStyle, type HydrationCapability } from './hydration.js';
-import { enableHydrateSuspense } from './suspense.js';
+import { enablePending } from './suspense.js';
 import {
 	CURRENT_SCOPE,
 	CURRENT_BLOCK,
@@ -608,7 +608,7 @@ function createHydrateBoundaryBody(
 	renderChild: typeof renderHydrateChild,
 	pendingBody: ComponentBody,
 ): ComponentBody {
-	enableHydrateSuspense();
+	enablePending();
 	let waitingForFirstModule =
 		pendingBody === EMPTY_HYDRATE_PENDING &&
 		!state.serverPreserved &&

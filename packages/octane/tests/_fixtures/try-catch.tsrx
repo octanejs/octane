@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'octane';
+import { useState, useCallback, useEffect, useLayoutEffect } from 'octane';
 import { __runOnCatch } from 'octane/internal/client';
 
 // Inner component that throws on render when `props.bang` is true.
@@ -91,6 +91,46 @@ export function EffectBoundary(props) @{
 			</div>
 		}
 	</>
+}
+
+export interface ResetsAtOnceProps {
+	from: 'ref' | 'layout effect';
+	/** How often the part still fails. */
+	state: { fails: number };
+	version?: number;
+}
+
+function FailsInCommit({ from, state }: ResetsAtOnceProps) @{
+	const fail = (at: string) => {
+		if (at === from && state.fails-- > 0) throw new Error('part');
+	};
+	const ref = useCallback((element: Element | null) => {
+		if (element !== null) fail('ref');
+	}, []);
+	useLayoutEffect(() => fail('layout effect'), []);
+	<p class="ok" {ref}>
+		ok
+	</p>
+}
+
+function ResetsInLayoutEffect(props: { reset: () => void }) @{
+	useLayoutEffect(() => props.reset(), []);
+	<p>again</p>
+}
+
+export function ResetsAtOnce(props: ResetsAtOnceProps) @{
+	@try {
+		@try {
+			<FailsInCommit key={props.version} {...props} />
+		} @catch (_, reset) {
+			<ResetsInLayoutEffect {reset} />
+		}
+	} @catch (error) {
+		<>
+			<p class="outer">{(error as Error).message}</p>
+			<p class="cause">{((error as Error).cause as Error).message}</p>
+		</>
+	}
 }
 
 // Nested boundaries — outer is fallback; inner handles its own subtree first.
