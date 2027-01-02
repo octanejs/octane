@@ -257,3 +257,48 @@ describe.each(cases)('a ref $place content that waits ($kind)', ({ kind, boxFirs
 		expect(await unmount()).toEqual(all('-', 3, 3));
 	});
 });
+
+it.each([false, true])(
+	'gives back the first ref of content that waited before, another ref elsewhere: %s',
+	async (elsewhere) => {
+		// The refs of the tests above have set up this copy of the runtime.
+		vi.resetModules();
+		const runtime = await import('../src/index.js');
+		const helpers = await import('./_helpers');
+		const { Late } = await import('./_fixtures/hidden-refs.tsrx');
+		const log: string[] = [];
+		const set = {} as PageProps['set'];
+		const refs = new Map<string, AnyRef>();
+		const props: PageProps = {
+			set,
+			boxFirst: elsewhere,
+			refs(name) {
+				if (!refs.has(name))
+					refs.set(name, (element) => void log.push(`${element === null ? '-' : '+'} ${name}`));
+				return refs.get(name)!;
+			},
+		};
+		const container = document.body.appendChild(document.createElement('div'));
+		const root = runtime.createRoot(container);
+		close = () => {
+			root.unmount();
+			container.remove();
+		};
+		const step = async (work: () => void) => {
+			log.length = 0;
+			await helpers.act(work);
+			return [...log];
+		};
+		const first = Promise.withResolvers<string>();
+		const second = Promise.withResolvers<string>();
+		const content = { version: 0, rows: [] };
+		await step(() => root.render(Late, props));
+		await step(() => set.content({ ...content, data: first.promise }));
+		await step(() => first.resolve('first'));
+		const open = { ...content, open: true };
+		expect(await step(() => set.content({ ...open, data: first.promise }))).toEqual(['+ late']);
+		expect(await step(() => set.content({ ...open, data: second.promise }))).toEqual(['- late']);
+		expect(container.textContent).toContain('loading');
+		expect(await step(() => second.resolve('second'))).toEqual(['+ late']);
+	},
+);

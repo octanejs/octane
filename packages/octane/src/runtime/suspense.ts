@@ -3446,8 +3446,9 @@ export function renderWithEffectReconnect(
  * and attach exactly the refs in the subtree's current visible branches.
  */
 function queueCurrentHiddenRefs(state: TrySlot): void {
-	if (!REF_ATTACH_DRIVER || UNATTACHED_REFS === null || state.tryBlock === null) return;
+	// Also if there are no refs yet: the content can have some when it's hidden again.
 	state.detachedRefs = null;
+	if (!REF_ATTACH_DRIVER || UNATTACHED_REFS === null || state.tryBlock === null) return;
 	const refs: SuspenseRefEntry[] = [];
 	collectVisibleSubtreeRefs(state.tryBlock, refs);
 	for (let i = 0; i < refs.length; i++) {

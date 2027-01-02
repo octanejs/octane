@@ -106,3 +106,24 @@ export function Tab(props: PageProps) @{
 		}
 	</Activity>
 }
+
+/** Waits for its data, and gets its first ref later. */
+export function Late(props: PageProps) @{
+	const [content, setContent] = useState<Content>({ version: 0, rows: [] });
+	props.set.content = setContent;
+	<main>
+		@if (props.boxFirst) {
+			<b ref={props.refs('elsewhere')}>{'box'}</b>
+		}
+		@try {
+			<>
+				<Data {...props} content={content} />
+				@if (content.open) {
+					<u ref={props.refs('late')}>{'late'}</u>
+				}
+			</>
+		} @pending {
+			<p>{'loading'}</p>
+		}
+	</main>
+}
